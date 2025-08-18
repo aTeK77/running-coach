@@ -338,7 +338,7 @@ function speak(text: string) {
 export default function WorkoutExecutePage() {
   // Get workout data from URL params
   const [units, setUnits] = useState<Units>("km");
-  const [paces, setPaces] = useState<UserPaces>({
+  const [paces] = useState<UserPaces>({
     easy: 330, "5k": 220, "10k": 230, threshold: 240, marathon: 270, half: 255, custom: 260
   });
 
@@ -366,8 +366,8 @@ export default function WorkoutExecutePage() {
       const b = parseDSL(dsl, units);
       setParseError(null);
       return b;
-    } catch (e: any) {
-      setParseError(e?.message || String(e));
+    } catch (err: unknown) {
+      setParseError(err instanceof Error ? err.message : String(err));
       return [] as Array<Interval | Repeat>;
     }
   }, [dsl, units]);
@@ -379,7 +379,7 @@ export default function WorkoutExecutePage() {
   const [running, setRunning] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
   const [remainingSec, setRemainingSec] = useState<number | null>(null);
-  const [gpsMode, setGpsMode] = useState(true);
+  const [gpsMode] = useState(true);
   const [coveredKm, setCoveredKm] = useState(0);
   const [stepCoveredKm, setStepCoveredKm] = useState(0);
   const lastPosRef = useRef<GeolocationPosition | null>(null);
@@ -407,6 +407,19 @@ export default function WorkoutExecutePage() {
     }
     lastPosRef.current = position;
   }, [position, running, gpsMode]);
+
+  const advanceStep = useCallback(() => {
+    setStepIndex((idx) => {
+      const next = idx + 1;
+      if (next >= steps.length) {
+        speak("Workout complete");
+        setRunning(false);
+        return idx;
+      }
+      setStepCoveredKm(0);
+      return next;
+    });
+  }, [steps.length]);
 
   // Timer loop for time-based countdown
   const timerRef = useRef<number | null>(null);
@@ -443,7 +456,7 @@ export default function WorkoutExecutePage() {
     return () => {
       if (timerRef.current) window.clearInterval(timerRef.current);
     };
-  }, [running, stepIndex, steps, gpsMode]);
+  }, [running, stepIndex, steps, gpsMode, advanceStep]);
 
   // Finish distance step when enough distance covered
   useEffect(() => {
@@ -455,20 +468,7 @@ export default function WorkoutExecutePage() {
         advanceStep();
       }
     }
-  }, [stepCoveredKm, running, gpsMode, stepIndex, steps]);
-
-  const advanceStep = useCallback(() => {
-    setStepIndex((idx) => {
-      const next = idx + 1;
-      if (next >= steps.length) {
-        speak("Workout complete");
-        setRunning(false);
-        return idx;
-      }
-      setStepCoveredKm(0);
-      return next;
-    });
-  }, [steps.length]);
+  }, [stepCoveredKm, running, gpsMode, stepIndex, steps, advanceStep]);
 
   const startWorkout = useCallback(() => {
     if (steps.length === 0) return;
@@ -597,23 +597,31 @@ export default function WorkoutExecutePage() {
       {/* Header */}
       <div className="sticky top-0 z-10 bg-white/80 backdrop-blur-md shadow-sm">
         <div className="max-w-4xl mx-auto px-4 py-4">
-          <div className="flex items-center gap-3">
-            <Link 
-              href="/workout" 
-              className="flex items-center justify-center w-10 h-10 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors"
-            >
-              <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Link 
+                href="/workout" 
+                className="flex items-center justify-center w-10 h-10 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors"
+              >
+                <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                </svg>
+              </Link>
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-full bg-gradient-to-r from-emerald-500 to-teal-600 flex items-center justify-center">
+                  <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                  </svg>
+                </div>
+                <h1 className="text-xl font-bold text-gray-900">Workout Execution</h1>
+              </div>
+            </div>
+            <Link href="/settings" className="flex items-center justify-center w-10 h-10 rounded-full bg-gray-100 hover:bg-gray-200 transition-colors">
+              <svg className="w-5 h-5 text-gray-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
               </svg>
             </Link>
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-full bg-gradient-to-r from-emerald-500 to-teal-600 flex items-center justify-center">
-                <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
-              </div>
-              <h1 className="text-xl font-bold text-gray-900">Workout Execution</h1>
-            </div>
           </div>
         </div>
       </div>

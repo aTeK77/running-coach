@@ -279,8 +279,8 @@ function flattenWorkout(workout: Workout, paces: UserPaces): ResolvedStep[] {
 
 export default function WorkoutPage() {
   // Settings (these would ideally be shared with the settings page)
-  const [units, setUnits] = useState<Units>("km");
-  const [paces, setPaces] = useState<UserPaces>({
+  const [units] = useState<Units>("km");
+  const [paces] = useState<UserPaces>({
     easy: 330, // 5:30/km
     "5k": 220, // 3:40/km
     "10k": 230,
@@ -302,14 +302,37 @@ export default function WorkoutPage() {
       const b = parseDSL(dsl, units);
       setParseError(null);
       return b;
-    } catch (e: any) {
-      setParseError(e?.message || String(e));
+    } catch (err: unknown) {
+      setParseError(err instanceof Error ? err.message : String(err));
       return [] as Array<Interval | Repeat>;
     }
   }, [dsl, units]);
 
   const workout: Workout = useMemo(() => ({ name, blocks }), [name, blocks]);
   const steps = useMemo(() => flattenWorkout(workout, paces), [workout, paces]);
+
+  // Save workout locally
+  const [saveStatus, setSaveStatus] = useState<string | null>(null);
+  const saveWorkout = () => {
+    try {
+      const entry = {
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        name,
+        dsl,
+        units,
+        createdAt: Date.now(),
+      };
+      const existingRaw = typeof window !== 'undefined' ? localStorage.getItem('createdWorkouts') : null;
+      const list = existingRaw ? JSON.parse(existingRaw) : [];
+      const updated = [entry, ...list];
+      localStorage.setItem('createdWorkouts', JSON.stringify(updated));
+      setSaveStatus('Saved!');
+      setTimeout(() => setSaveStatus(null), 1500);
+    } catch {
+      setSaveStatus('Failed to save');
+      setTimeout(() => setSaveStatus(null), 2000);
+    }
+  };
 
   // Pace display helpers
   const displayDistance = (km: number) => (units === "km" ? `${round2(km)} km` : `${round2(kmToMi(km))} mi`);
@@ -319,23 +342,31 @@ export default function WorkoutPage() {
       {/* Header */}
       <div className="sticky top-0 z-10 bg-white/80 backdrop-blur-md shadow-sm">
         <div className="max-w-4xl mx-auto px-4 py-4">
-          <div className="flex items-center gap-3">
-            <Link 
-              href="/" 
-              className="flex items-center justify-center w-10 h-10 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors"
-            >
-              <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Link 
+                href="/" 
+                className="flex items-center justify-center w-10 h-10 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors"
+              >
+                <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                </svg>
+              </Link>
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-full bg-gradient-to-r from-blue-500 to-purple-600 flex items-center justify-center">
+                  <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                  </svg>
+                </div>
+                <h1 className="text-xl font-bold text-gray-900">Workout Builder</h1>
+              </div>
+            </div>
+            <Link href="/settings" className="flex items-center justify-center w-10 h-10 rounded-full bg-gray-100 hover:bg-gray-200 transition-colors">
+              <svg className="w-5 h-5 text-gray-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
               </svg>
             </Link>
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-full bg-gradient-to-r from-blue-500 to-purple-600 flex items-center justify-center">
-                <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
-              </div>
-              <h1 className="text-xl font-bold text-gray-900">Workout Builder</h1>
-            </div>
           </div>
         </div>
       </div>
@@ -479,39 +510,28 @@ export default function WorkoutPage() {
               </div>
             ))}
           </div>
-        </section>
-
-        {/* Start Workout */}
-        <section className="bg-gradient-to-r from-emerald-500 to-teal-600 rounded-3xl p-8 shadow-xl shadow-emerald-200/50">
-          <div className="text-center space-y-6">
-            <div className="flex justify-center">
-              <div className="w-16 h-16 rounded-full bg-white/20 flex items-center justify-center">
-                <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
-              </div>
-            </div>
-            
-            <div>
-              <h2 className="text-2xl font-bold text-white mb-2">Ready to Start?</h2>
-              <p className="text-emerald-100 text-lg">
-                Your workout is ready! Click below to start with GPS tracking and real-time feedback.
-              </p>
-            </div>
-            
+          <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
+            <button 
+              onClick={saveWorkout}
+              className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-blue-600 text-white font-medium shadow-lg hover:bg-blue-700 hover:shadow-xl transition-all"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v8m4-4H8" />
+              </svg>
+              Save Workout
+            </button>
             <Link 
               href={`/workout/execute?name=${encodeURIComponent(name)}&dsl=${encodeURIComponent(dsl)}&units=${units}`}
-              className="inline-flex items-center gap-3 px-8 py-4 bg-white text-emerald-600 rounded-2xl text-lg font-semibold shadow-lg hover:shadow-xl transform hover:scale-105 transition-all duration-200"
+              className="inline-flex items-center gap-3 px-6 py-3 bg-emerald-600 text-white rounded-2xl text-base font-semibold shadow-lg hover:shadow-xl transform hover:scale-105 transition-all"
             >
-              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h1m4 0h1m-6 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
-              Start Workout
+              Start
             </Link>
-            
-            <p className="text-emerald-200 text-sm">
-              You'll be taken to the workout execution page for real-time progress tracking.
-            </p>
+            {saveStatus && (
+              <span className="text-sm text-gray-600">{saveStatus}</span>
+            )}
           </div>
         </section>
 
@@ -530,21 +550,21 @@ export default function WorkoutPage() {
             <div className="p-3 bg-gray-50 rounded-xl">
               <div className="text-sm text-gray-600 mb-1">5K intervals:</div>
               <div className="font-mono text-sm bg-white p-2 rounded-lg border-l-4 border-blue-500">
-                "2 km @ 5k, 4 min @ 5k, 2 x (1 km @ 10k, 90s @ rest), 5 min @ easy"
+                &quot;2 km @ 5k, 4 min @ 5k, 2 x (1 km @ 10k, 90s @ rest), 5 min @ easy&quot;
               </div>
             </div>
             
             <div className="p-3 bg-gray-50 rounded-xl">
               <div className="text-sm text-gray-600 mb-1">Threshold work:</div>
               <div className="font-mono text-sm bg-white p-2 rounded-lg border-l-4 border-purple-500">
-                "1 mi @ threshold, 3 x (2 min @ 5k, 1 min rest), 10 min @ easy"
+                &quot;1 mi @ threshold, 3 x (2 min @ 5k, 1 min rest), 10 min @ easy&quot;
               </div>
             </div>
             
             <div className="p-3 bg-gray-50 rounded-xl">
               <div className="text-sm text-gray-600 mb-1">Simple rest:</div>
               <div className="font-mono text-sm bg-white p-2 rounded-lg border-l-4 border-green-500">
-                "rest 60s, 800m @ 5k" (tip: use km or mi; 800m = 0.8 km)
+                &quot;rest 60s, 800m @ 5k&quot; (tip: use km or mi; 800m = 0.8 km)
               </div>
             </div>
           </div>
