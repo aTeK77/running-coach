@@ -293,7 +293,7 @@ export default function WorkoutPage() {
   // Workout DSL
   const [name, setName] = useState("Mixed 5K Pace Session");
   const [dsl, setDsl] = useState(
-    "10 min @ easy, 2 km @ 5k, 6 min @ 5k, 4 x (1 km @ 10k, 90s rest), 8 min @ easy"
+    "10 min @ easy, 2 km @ 5k, 6 min @ 5k, 4 x (1 km @ 10k, 90s @ rest), 8 min @ easy"
   );
 
   const [parseError, setParseError] = useState<string | null>(null);
@@ -315,99 +315,241 @@ export default function WorkoutPage() {
   const displayDistance = (km: number) => (units === "km" ? `${round2(km)} km` : `${round2(kmToMi(km))} mi`);
 
   return (
-    <div className="p-4 md:p-6 max-w-4xl mx-auto space-y-6">
-      <div className="flex items-center gap-4">
-        <Link href="/" className="text-blue-600 hover:text-blue-800">← Back to Home</Link>
-        <h1 className="text-2xl md:text-3xl font-bold">🏃‍♂️ Workout</h1>
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50">
+      {/* Header */}
+      <div className="sticky top-0 z-10 bg-white/80 backdrop-blur-md shadow-sm">
+        <div className="max-w-4xl mx-auto px-4 py-4">
+          <div className="flex items-center gap-3">
+            <Link 
+              href="/" 
+              className="flex items-center justify-center w-10 h-10 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors"
+            >
+              <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+              </svg>
+            </Link>
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-full bg-gradient-to-r from-blue-500 to-purple-600 flex items-center justify-center">
+                <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                </svg>
+              </div>
+              <h1 className="text-xl font-bold text-gray-900">Workout Builder</h1>
+            </div>
+          </div>
+        </div>
       </div>
 
-      {/* Workout editor */}
-      <section className="rounded-2xl p-6 border">
-        <div className="space-y-4">
-          <h2 className="text-xl font-semibold">Create Workout</h2>
-          <div>
-            <label className="block text-sm font-medium mb-1">Workout Name:</label>
-            <input 
-              value={name} 
-              onChange={(e) => setName(e.target.value)} 
-              className="w-full border rounded px-3 py-2" 
-              placeholder="Enter workout name"
-            />
+      <div className="max-w-4xl mx-auto px-4 pb-8 space-y-6">
+        {/* Workout editor */}
+        <section className="bg-white rounded-3xl p-6 shadow-lg shadow-blue-100/50">
+          <div className="space-y-5">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center">
+                <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                </svg>
+              </div>
+              <h2 className="text-xl font-semibold text-gray-900">Create Workout</h2>
+            </div>
+            
+            <div className="space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">Workout Name</label>
+                <div className="relative">
+                  <input 
+                    value={name} 
+                    onChange={(e) => setName(e.target.value)} 
+                    className="w-full bg-gray-50 border-0 rounded-2xl px-4 py-3 text-gray-900 placeholder-gray-500 focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all" 
+                    placeholder="Enter workout name"
+                  />
+                  <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                    <svg className="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
+                    </svg>
+                  </div>
+                </div>
+              </div>
+              
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">Workout DSL</label>
+                <div className="relative">
+                  <textarea
+                    className="w-full h-32 bg-gray-50 border-0 rounded-2xl px-4 py-3 font-mono text-sm text-gray-900 placeholder-gray-500 focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all resize-none"
+                    value={dsl}
+                    onChange={(e) => setDsl(e.target.value)}
+                    placeholder="e.g. 10 min @ easy, 2 km @ 5k, 6 min @ 5k, 4 x (1 km @ 10k, 90s @ rest), 8 min @ easy"
+                  />
+                  <div className="absolute right-3 top-3">
+                    <svg className="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
+                    </svg>
+                  </div>
+                </div>
+              </div>
+              
+              {parseError ? (
+                <div className="flex items-center gap-2 p-3 bg-red-50 rounded-2xl text-red-700 text-sm">
+                  <svg className="w-5 h-5 text-red-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  <span>Parse error: {parseError}</span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 p-3 bg-green-50 rounded-2xl text-green-700 text-sm">
+                  <svg className="w-5 h-5 text-green-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                  </svg>
+                  <span>✓ Parsed {steps.length} steps</span>
+                </div>
+              )}
+              
+              <div className="flex items-center gap-3 p-3 bg-blue-50 rounded-2xl">
+                <svg className="w-5 h-5 text-blue-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-1.447-.894L15 4m0 13V4m0 0L9 7" />
+                </svg>
+                <span className="text-sm text-blue-700">GPS tracking enabled for distance steps</span>
+              </div>
+            </div>
           </div>
-          <div>
-            <label className="block text-sm font-medium mb-1">Workout DSL:</label>
-            <textarea
-              className="w-full h-32 border rounded px-3 py-2 font-mono"
-              value={dsl}
-              onChange={(e) => setDsl(e.target.value)}
-              placeholder="e.g. 10 min @ easy, 2 km @ 5k, 6 min @ 5k, 4 x (1 km @ 10k, 90s rest), 8 min @ easy"
-            />
+        </section>
+
+        {/* Preview */}
+        <section className="bg-white rounded-3xl p-6 shadow-lg shadow-purple-100/50">
+          <div className="flex items-center gap-3 mb-5">
+            <div className="w-10 h-10 rounded-full bg-purple-100 flex items-center justify-center">
+              <svg className="w-5 h-5 text-purple-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+              </svg>
+            </div>
+            <h2 className="text-xl font-semibold text-gray-900">Workout Preview</h2>
           </div>
-          {parseError ? (
-            <div className="text-red-600 text-sm">Parse error: {parseError}</div>
-          ) : (
-            <div className="text-sm text-green-700">✓ Parsed {steps.length} steps</div>
-          )}
-          <div className="flex items-center gap-3">
-            <label className="flex items-center gap-2">
-              <input type="checkbox" defaultChecked className="disabled:opacity-50" disabled />
-              <span>Use GPS for distance steps</span>
-            </label>
+          
+          <div className="space-y-3">
+            {steps.map((s, index) => (
+              <div key={s.idx} className="flex items-center gap-4 p-4 bg-gray-50 rounded-2xl hover:bg-gray-100 transition-colors">
+                <div className="flex-shrink-0 w-8 h-8 rounded-full bg-white flex items-center justify-center text-sm font-semibold text-gray-600 shadow-sm">
+                  {index + 1}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="font-medium text-gray-900 truncate">{s.text}</div>
+                  <div className="text-sm text-gray-600 mt-1">
+                    {s.mode === "distance" && s.targetDistanceKm != null ? (
+                      <div className="flex items-center gap-2">
+                        <svg className="w-4 h-4 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
+                        </svg>
+                        <span>Target: {displayDistance(s.targetDistanceKm)}</span>
+                        {s.durationSec && (
+                          <>
+                            <span className="text-gray-400">•</span>
+                            <svg className="w-4 h-4 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                            </svg>
+                            <span>~{Math.floor(s.durationSec / 60)}:{(s.durationSec % 60).toString().padStart(2, "0")}</span>
+                          </>
+                        )}
+                      </div>
+                    ) : s.mode === "time" ? (
+                      <div className="flex items-center gap-2">
+                        <svg className="w-4 h-4 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                        </svg>
+                                                 <span>Target: {Math.floor((s.durationSec || 0) / 60)}:{((s.durationSec || 0) % 60).toString().padStart(2, "0")}</span>
+                        {s.targetDistanceKm && (
+                          <>
+                            <span className="text-gray-400">•</span>
+                            <svg className="w-4 h-4 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
+                            </svg>
+                            <span>~{displayDistance(s.targetDistanceKm)}</span>
+                          </>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <svg className="w-4 h-4 text-orange-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20.354 15.354A9 9 0 018.646 3.646 9 9 0 0012 21a9 9 0 009-9 8.99 8.99 0 00-1.646-2.646z" />
+                        </svg>
+                                                 <span>Rest: {Math.floor((s.durationSec || 0) / 60)}:{((s.durationSec || 0) % 60).toString().padStart(2, "0")}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
-        </div>
-      </section>
+        </section>
 
-      {/* Preview */}
-      <section className="rounded-2xl p-6 border">
-        <h2 className="text-xl font-semibold mb-4">Workout Preview</h2>
-        <ol className="list-decimal pl-6 space-y-2">
-          {steps.map((s) => (
-            <li key={s.idx} className="flex justify-between gap-4">
-              <span className="font-medium">{s.text}</span>
-              <span className="text-gray-600 text-sm">
-                {s.mode === "distance" && s.targetDistanceKm != null ? (
-                  <>
-                    Target: {displayDistance(s.targetDistanceKm)}
-                    {s.durationSec ? ` • ~${Math.floor(s.durationSec / 60)}:${(s.durationSec % 60).toString().padStart(2, "0")}` : ""}
-                  </>
-                ) : s.mode === "time" ? (
-                  <>Target: {Math.floor((s.durationSec || 0) / 60)}:${((s.durationSec || 0) % 60).toString().padStart(2, "0")}{s.targetDistanceKm ? ` • ~${displayDistance(s.targetDistanceKm)}` : ""}</>
-                ) : (
-                  <>Rest: {Math.floor((s.durationSec || 0) / 60)}:${((s.durationSec || 0) % 60).toString().padStart(2, "0")}</>
-                )}
-              </span>
-            </li>
-          ))}
-        </ol>
-      </section>
+        {/* Start Workout */}
+        <section className="bg-gradient-to-r from-emerald-500 to-teal-600 rounded-3xl p-8 shadow-xl shadow-emerald-200/50">
+          <div className="text-center space-y-6">
+            <div className="flex justify-center">
+              <div className="w-16 h-16 rounded-full bg-white/20 flex items-center justify-center">
+                <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                </svg>
+              </div>
+            </div>
+            
+            <div>
+              <h2 className="text-2xl font-bold text-white mb-2">Ready to Start?</h2>
+              <p className="text-emerald-100 text-lg">
+                Your workout is ready! Click below to start with GPS tracking and real-time feedback.
+              </p>
+            </div>
+            
+            <Link 
+              href={`/workout/execute?name=${encodeURIComponent(name)}&dsl=${encodeURIComponent(dsl)}&units=${units}`}
+              className="inline-flex items-center gap-3 px-8 py-4 bg-white text-emerald-600 rounded-2xl text-lg font-semibold shadow-lg hover:shadow-xl transform hover:scale-105 transition-all duration-200"
+            >
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h1m4 0h1m-6 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              Start Workout
+            </Link>
+            
+            <p className="text-emerald-200 text-sm">
+              You'll be taken to the workout execution page for real-time progress tracking.
+            </p>
+          </div>
+        </section>
 
-      {/* Start Workout */}
-      <section className="rounded-2xl p-6 border bg-gradient-to-r from-green-50 to-emerald-50">
-        <h2 className="text-xl font-semibold mb-4">Ready to Start?</h2>
-        <div className="text-center space-y-4">
-          <p className="text-gray-700">
-            Your workout is ready! Click the button below to start executing your workout with GPS tracking and real-time feedback.
-          </p>
-          <Link 
-            href={`/workout/execute?name=${encodeURIComponent(name)}&dsl=${encodeURIComponent(dsl)}&units=${units}`}
-            className="inline-block px-8 py-4 rounded-xl bg-emerald-600 text-white text-lg font-semibold shadow-lg hover:bg-emerald-700 transition-all transform hover:scale-105"
-          >
-            🏃‍♂️ Start Workout
-          </Link>
-          <p className="text-sm text-gray-600">
-            You'll be taken to the workout execution page where you can track your progress in real-time.
-          </p>
-        </div>
-      </section>
-
-      <footer className="text-xs text-gray-500 text-center">
-        <p className="mb-2">Examples you can paste in DSL:</p>
-        <ul className="list-disc pl-6 space-y-1">
-          <li>"2 km @ 5k, 4 min @ 5k, 2 x (1 km @ 10k, 90s rest), 5 min @ easy"</li>
-          <li>"1 mi @ threshold, 3 x (2 min @ 5k, 1 min rest), 10 min @ easy"</li>
-          <li>"rest 60s, 800m @ 5k" (tip: use km or mi; 800m = 0.8 km)</li>
-        </ul>
-      </footer>
+        {/* Examples */}
+        <section className="bg-white rounded-3xl p-6 shadow-lg shadow-gray-100/50">
+          <div className="flex items-center gap-3 mb-4">
+            <div className="w-10 h-10 rounded-full bg-amber-100 flex items-center justify-center">
+              <svg className="w-5 h-5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </div>
+            <h3 className="text-lg font-semibold text-gray-900">Quick Examples</h3>
+          </div>
+          
+          <div className="space-y-3">
+            <div className="p-3 bg-gray-50 rounded-xl">
+              <div className="text-sm text-gray-600 mb-1">5K intervals:</div>
+              <div className="font-mono text-sm bg-white p-2 rounded-lg border-l-4 border-blue-500">
+                "2 km @ 5k, 4 min @ 5k, 2 x (1 km @ 10k, 90s @ rest), 5 min @ easy"
+              </div>
+            </div>
+            
+            <div className="p-3 bg-gray-50 rounded-xl">
+              <div className="text-sm text-gray-600 mb-1">Threshold work:</div>
+              <div className="font-mono text-sm bg-white p-2 rounded-lg border-l-4 border-purple-500">
+                "1 mi @ threshold, 3 x (2 min @ 5k, 1 min rest), 10 min @ easy"
+              </div>
+            </div>
+            
+            <div className="p-3 bg-gray-50 rounded-xl">
+              <div className="text-sm text-gray-600 mb-1">Simple rest:</div>
+              <div className="font-mono text-sm bg-white p-2 rounded-lg border-l-4 border-green-500">
+                "rest 60s, 800m @ 5k" (tip: use km or mi; 800m = 0.8 km)
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
   );
 } 
