@@ -458,7 +458,7 @@ export default function WorkoutExecutePage() {
   const [_pauseStartStepCoveredKm, setPauseStartStepCoveredKm] = useState<number>(0);
   const [_pauseStartStepStartTime, setPauseStartStepStartTime] = useState<number | null>(null);
   const [_pauseStartTimerStart, setPauseStartTimerStart] = useState<number | null>(null);
-  const [isResuming, setIsResuming] = useState(false);
+
 
   // Background workout state
   const [backgroundSupported, setBackgroundSupported] = useState(false);
@@ -551,6 +551,15 @@ export default function WorkoutExecutePage() {
 
   // When workout/steps change, reset index
   useEffect(() => {
+    // Clear any existing timer
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (startTimeRef.current) {
+      startTimeRef.current = null;
+    }
+    
     setStepIndex(0);
     setRemainingSec(null);
     setCoveredKm(0);
@@ -565,19 +574,24 @@ export default function WorkoutExecutePage() {
     setPauseStartStepCoveredKm(0);
     setPauseStartStepStartTime(null);
     setPauseStartTimerStart(null);
-    setIsResuming(false);
     setWorkoutStartTime(null);
     setCurrentTime(Date.now());
     setGpsTrack([]); // Reset GPS track
   }, [steps.length]);
 
-  // Handle step changes for pace tracking
+  // Handle step changes for pace tracking and announcements
   useEffect(() => {
     if (running && !paused && steps.length > 0) {
       setStepStartTime(Date.now());
       setStepStartDistance(coveredKm);
+      
+      // Announce the new step only when it actually starts
+      const current = steps[stepIndex];
+      if (current) {
+        speak(`Next: ${current.text}`);
+      }
     }
-  }, [stepIndex, running, paused, steps.length, coveredKm]);
+  }, [stepIndex, running, paused, steps.length, coveredKm, steps]);
 
   // Handle GPS accumulation
   useEffect(() => {
@@ -616,12 +630,20 @@ export default function WorkoutExecutePage() {
         setRunning(false);
         return idx;
       }
+      
+      // Announce step completion and next step
+      const currentStep = steps[idx];
+      const nextStep = steps[next];
+      if (currentStep && nextStep) {
+        speak(`Step complete. Next: ${nextStep.text}`);
+      }
+      
       setStepCoveredKm(0);
       setStepStartTime(Date.now());
       setStepStartDistance(coveredKm);
       return next;
     });
-  }, [steps.length, coveredKm]);
+  }, [steps.length, coveredKm, steps]);
 
   // Calculate current step pace (distance/time in current step)
   const currentStepPace = useMemo(() => {
@@ -680,21 +702,25 @@ export default function WorkoutExecutePage() {
   const startTimeRef = useRef<number | null>(null);
   
   useEffect(() => {
-    if (!running || paused || isResuming) return;
+    if (!running || paused) return;
     
     const current = steps[stepIndex];
     if (!current) return;
 
-    // Only start timer if we don't already have one running
-    if (timerRef.current) return;
+    // Clear any existing timer before starting a new one
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (startTimeRef.current) {
+      startTimeRef.current = null;
+    }
 
     console.log('Starting timer for step:', { 
       stepIndex, 
       mode: current.mode, 
       duration: current.durationSec
     });
-
-    speak(`Next: ${current.text}`);
 
     if (current.mode === "time" || !gpsMode || !current.targetDistanceKm) {
       const dur = current.durationSec || 0;
@@ -736,7 +762,7 @@ export default function WorkoutExecutePage() {
       }
       startTimeRef.current = null;
     };
-  }, [gpsMode, steps.length]);
+  }, [running, paused, stepIndex, gpsMode, steps.length, remainingSec, advanceStep]);
 
   // Finish distance step when enough distance covered
   useEffect(() => {
@@ -781,7 +807,6 @@ export default function WorkoutExecutePage() {
     setPauseStartStepCoveredKm(0);
     setPauseStartStepStartTime(null);
     setPauseStartTimerStart(null);
-    setIsResuming(false);
     
     // Initialize step pace tracking
     setStepStartTime(now);
@@ -789,8 +814,16 @@ export default function WorkoutExecutePage() {
     setLastSecondDistance(0);
     setLastSecondTime(now);
     
-    // Don't set remaining time here - the timer effect will handle it
-    setRemainingSec(null);
+    // Set initial remaining time for the first step to trigger timer immediately
+    const firstStep = steps[0];
+    if (firstStep && (firstStep.mode === "time" || !gpsMode || !firstStep.targetDistanceKm)) {
+      setRemainingSec(firstStep.durationSec || 0);
+    } else {
+      setRemainingSec(null);
+    }
+    
+    // Announce workout start
+    speak(`Starting ${name} workout`);
     
     // Start background workout if supported
     if (backgroundSupported) {
@@ -839,6 +872,9 @@ export default function WorkoutExecutePage() {
       startTimeRef.current = null;
     }
     
+    // Announce pause
+    speak("Workout paused");
+    
     // Show notification
     showLocalNotification('Workout Paused', {
       body: `${name} - Workout paused`,
@@ -849,7 +885,6 @@ export default function WorkoutExecutePage() {
 
   const resumeWorkout = useCallback(() => {
     setPaused(false);
-    setIsResuming(true);
     
     // Adjust workout start time to account for pause duration
     if (pauseStartTime && workoutStartTime) {
@@ -858,8 +893,12 @@ export default function WorkoutExecutePage() {
       setWorkoutStartTime(newWorkoutStartTime);
     }
     
-    // Don't adjust stepStartTime - this preserves the original step start time
-    // The stepElapsedTime calculation will handle the pause correctly
+    // Adjust step start time to account for pause duration
+    if (pauseStartTime && stepStartTime) {
+      const pauseDuration = Date.now() - pauseStartTime;
+      const newStepStartTime = stepStartTime + pauseDuration;
+      setStepStartTime(newStepStartTime);
+    }
     
     // Set the remaining time to what it was when paused
     // The timer effect will handle restarting the timer
@@ -874,8 +913,8 @@ export default function WorkoutExecutePage() {
     setPauseStartStepStartTime(null);
     setPauseStartTimerStart(null);
     
-    // Reset resuming flag after a short delay
-    setTimeout(() => setIsResuming(false), 100);
+    // Announce resume
+    speak("Workout resumed");
     
     // Show notification
     showLocalNotification('Workout Resumed', {
@@ -883,7 +922,7 @@ export default function WorkoutExecutePage() {
       icon: '/icon-192.png',
       tag: 'workout-resume'
     });
-  }, [name, pauseStartRemainingSec, pauseStartTime, workoutStartTime, _pauseStartStepStartTime]);
+  }, [name, pauseStartRemainingSec, pauseStartTime, workoutStartTime, stepStartTime, _pauseStartStepStartTime]);
 
   const restartCurrentStep = useCallback(() => {
     // Reset current step progress
@@ -920,6 +959,9 @@ export default function WorkoutExecutePage() {
     setPauseStartStepStartTime(null);
     setPauseStartTimerStart(null);
     
+    // Announce step restart
+    speak("Step restarted");
+    
     // Show notification
     showLocalNotification('Step Restarted', {
       body: `${name} - Current step restarted`,
@@ -937,6 +979,9 @@ export default function WorkoutExecutePage() {
     if (timerRef.current) window.clearInterval(timerRef.current);
     timerRef.current = null;
     if (startTimeRef.current) startTimeRef.current = null;
+
+    // Announce workout stop
+    speak("Workout stopped");
 
     // Stop background workout if supported
     if (backgroundSupported) {
@@ -1265,19 +1310,19 @@ export default function WorkoutExecutePage() {
                        <div className="text-xs text-white/70 mt-1">Step</div>
                      </div>
                      
-                     {running && (
-                       <div className="bg-black/50 backdrop-blur-sm rounded-2xl p-3 text-white">
-                         <div className="text-lg tabular-nums font-bold">{fmtMinSec(totalElapsedTime)}</div>
-                         <div className="text-xs text-white/70 mt-1">Time</div>
+                     <div className="bg-black/50 backdrop-blur-sm rounded-2xl p-3 text-white">
+                       <div className="text-lg tabular-nums font-bold">
+                         {running ? fmtMinSec(totalElapsedTime) : '0:00'}
                        </div>
-                     )}
+                       <div className="text-xs text-white/70 mt-1">Time</div>
+                     </div>
                      
-                     {running && stepStartTime && (
-                       <div className="bg-black/50 backdrop-blur-sm rounded-2xl p-3 text-white">
-                         <div className="text-lg tabular-nums font-bold">{fmtMinSec(stepElapsedTime)}</div>
-                         <div className="text-xs text-white/70 mt-1">Step</div>
+                     <div className="bg-black/50 backdrop-blur-sm rounded-2xl p-3 text-white">
+                       <div className="text-lg tabular-nums font-bold">
+                         {running && stepStartTime ? fmtMinSec(stepElapsedTime) : '0:00'}
                        </div>
-                     )}
+                       <div className="text-xs text-white/70 mt-1">Step</div>
+                     </div>
                      
                      <div className="bg-black/50 backdrop-blur-sm rounded-2xl p-3 text-white">
                        <div className="text-lg tabular-nums font-bold">
@@ -1465,20 +1510,18 @@ export default function WorkoutExecutePage() {
                    </div>
 
                    <div className="bg-white/10 backdrop-blur-sm rounded-3xl p-6 space-y-4">
-                     {running && (
-                       <div className="text-center">
-                         <div className="text-sm text-emerald-200 mb-1">Total time</div>
-                         <div className="text-2xl tabular-nums font-bold text-white">{fmtMinSec(totalElapsedTime)}</div>
+                     <div className="text-center">
+                       <div className="text-sm text-emerald-200 mb-1">Total time</div>
+                       <div className="text-2xl tabular-nums font-bold text-white">
+                         {running ? fmtMinSec(totalElapsedTime) : '0:00'}
                        </div>
-                     )}
-                     {running && stepStartTime && (
-                       <div className="text-center">
-                         <div className="text-sm text-emerald-200 mb-1">Step time</div>
-                         <div className="text-2xl tabular-nums font-bold text-white">
-                           {fmtMinSec(stepElapsedTime)}
-                         </div>
+                     </div>
+                     <div className="text-center">
+                       <div className="text-sm text-emerald-200 mb-1">Step time</div>
+                       <div className="text-2xl tabular-nums font-bold text-white">
+                         {running && stepStartTime ? fmtMinSec(stepElapsedTime) : '0:00'}
                        </div>
-                     )}
+                     </div>
                    </div>
                  </div>
                )}

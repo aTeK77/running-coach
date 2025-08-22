@@ -19,7 +19,14 @@ export default function TestTimerPage() {
     console.log('Starting test workout...');
     setRunning(true);
     setStepIndex(0);
-    setRemainingSec(null);
+    
+    // Set initial remaining time for the first step to trigger timer immediately
+    const firstStep = steps[0];
+    if (firstStep) {
+      setRemainingSec(firstStep.duration);
+    } else {
+      setRemainingSec(null);
+    }
   };
 
   const stopWorkout = () => {
@@ -44,8 +51,14 @@ export default function TestTimerPage() {
     const current = steps[stepIndex];
     if (!current) return;
 
-    // Only start timer if we don't already have one running
-    if (timerRef.current) return;
+    // Clear any existing timer before starting a new one
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (startTimeRef.current) {
+      startTimeRef.current = null;
+    }
 
     console.log('Starting timer for step:', { 
       stepIndex, 
@@ -98,7 +111,7 @@ export default function TestTimerPage() {
       }
       startTimeRef.current = null;
     };
-  }, [running, stepIndex, remainingSec, steps]);
+  }, [running, stepIndex, steps]);
 
   const current = steps[stepIndex];
 
