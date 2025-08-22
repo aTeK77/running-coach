@@ -1,9 +1,11 @@
 'use client'
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useState, useEffect, Suspense } from "react";
 import Link from "next/link";
+import { useSession } from "next-auth/react";
+import { useSearchParams } from "next/navigation";
 
 // ===================== Types =====================
-type PaceLabel = "easy" | "marathon" | "half" | "10k" | "5k" | "threshold" | "custom" | (string & {});
+type PaceLabel = "easy" | "marathon" | "half" | "10k" | "5k" | "threshold" | "jogging" | (string & {});
 
 type Units = "km" | "mi";
 
@@ -77,13 +79,13 @@ class Tok {
 
 function tokenize(input: string): Tok[] {
   const tokens: Tok[] = [];
-  const re = /(@)|x|\(|\)|,|km|min|mi|m|sec|s|5k|10k|easy|rest|threshold|half|marathon|custom|(\d+\.?\d*)|\w[\w-]*|\s+/gi;
+  const re = /(@)|x|\(|\)|,|km|min|mi|m|sec|s|5k|10k|easy|rest|threshold|half|marathon|jogging|(\d+\.?\d*)|\w[\w-]*|\s+/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(input))) {
     const t = m[0];
     if (/^\s+$/.test(t)) continue;
     let type = "word";
-    if (/^(5k|10k|easy|rest|threshold|half|marathon|custom)$/i.test(t)) type = "pace";
+    if (/^(5k|10k|easy|rest|threshold|half|marathon|jogging)$/i.test(t)) type = "pace";
     else if (/^\d/.test(t)) type = "num";
     else if (t === "@") type = "at";
     else if (t.toLowerCase() === "x") type = "x";
@@ -277,18 +279,27 @@ function flattenWorkout(workout: Workout, paces: UserPaces): ResolvedStep[] {
   return out;
 }
 
-export default function WorkoutPage() {
+// Main component that uses useSearchParams
+function WorkoutPageContent() {
+  const { data: session } = useSession();
+  const searchParams = useSearchParams();
+  
+  // Debug session data
+  console.log('Session data:', session);
+  console.log('User ID from session:', session?.user?.id);
+  console.log('User email from session:', session?.user?.email);
+  
   // Settings (these would ideally be shared with the settings page)
-  const [units] = useState<Units>("km");
-  const [paces] = useState<UserPaces>({
+  const [paces, setPaces] = useState<UserPaces>({
     easy: 330, // 5:30/km
     "5k": 220, // 3:40/km
     "10k": 230,
     threshold: 240,
     marathon: 270,
     half: 255,
-    custom: 260,
+    jogging: 260,
   });
+  const [isLoadingPaces, setIsLoadingPaces] = useState(true);
 
   // Workout DSL
   const [name, setName] = useState("Mixed 5K Pace Session");
@@ -296,46 +307,114 @@ export default function WorkoutPage() {
     "10 min @ easy, 2 km @ 5k, 6 min @ 5k, 4 x (1 km @ 10k, 90s @ rest), 8 min @ easy"
   );
 
+  // Fetch user paces and units from profile
+  useEffect(() => {
+    const fetchUserSettings = async () => {
+      if (!session?.user?.id) {
+        setIsLoadingPaces(false);
+        return;
+      }
+
+      try {
+        const response = await fetch('/api/users/me');
+        if (response.ok) {
+          const data = await response.json();
+          if (data.success && data.data) {
+            const userData = data.data;
+            
+            // Update paces if they exist
+            if (userData.paces) {
+              setPaces(userData.paces);
+            }
+            
+
+          }
+        }
+      } catch (error) {
+        console.error('Error fetching user settings:', error);
+      } finally {
+        setIsLoadingPaces(false);
+      }
+    };
+
+    fetchUserSettings();
+  }, [session?.user?.id]);
+
+
+
+  // Handle URL parameters for editing saved workouts
+  useEffect(() => {
+    const urlName = searchParams.get('name');
+    const urlDsl = searchParams.get('dsl');
+    
+    if (urlName && urlDsl) {
+      setName(decodeURIComponent(urlName));
+      setDsl(decodeURIComponent(urlDsl));
+    }
+  }, [searchParams]);
+
   const [parseError, setParseError] = useState<string | null>(null);
   const blocks = useMemo(() => {
     try {
-      const b = parseDSL(dsl, units);
+      const b = parseDSL(dsl, "km"); // Default to km for parsing, display will use user's preference
       setParseError(null);
       return b;
     } catch (err: unknown) {
       setParseError(err instanceof Error ? err.message : String(err));
       return [] as Array<Interval | Repeat>;
     }
-  }, [dsl, units]);
+  }, [dsl]);
 
   const workout: Workout = useMemo(() => ({ name, blocks }), [name, blocks]);
   const steps = useMemo(() => flattenWorkout(workout, paces), [workout, paces]);
 
-  // Save workout locally
+  // Save workout to database
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
-  const saveWorkout = () => {
+  const saveWorkout = async () => {
+    if (!session?.user?.id) {
+      setSaveStatus('Please sign in to save workouts');
+      setTimeout(() => setSaveStatus(null), 2000);
+      return;
+    }
+
     try {
-      const entry = {
-        id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      setSaveStatus('Saving...');
+      
+      const workoutData = {
         name,
         dsl,
-        units,
-        createdAt: Date.now(),
+        category: 'cardio' as const,
+        difficulty: 'intermediate' as const,
+        tags: ['running', 'cardio'] as const,
+        userId: session.user.id, // Always add userId for authenticated users
       };
-      const existingRaw = typeof window !== 'undefined' ? localStorage.getItem('createdWorkouts') : null;
-      const list = existingRaw ? JSON.parse(existingRaw) : [];
-      const updated = [entry, ...list];
-      localStorage.setItem('createdWorkouts', JSON.stringify(updated));
-      setSaveStatus('Saved!');
-      setTimeout(() => setSaveStatus(null), 1500);
-    } catch {
+      
+      console.log('Saving workout with userId:', session.user.id, 'Type:', typeof session.user.id);
+      
+      const response = await fetch('/api/workouts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(workoutData),
+      });
+
+      if (response.ok) {
+        setSaveStatus('Saved to database!');
+        setTimeout(() => setSaveStatus(null), 1500);
+      } else {
+        const errorData = await response.json();
+        setSaveStatus(`Failed: ${errorData.message || 'Unknown error'}`);
+        setTimeout(() => setSaveStatus(null), 2000);
+      }
+    } catch (error) {
+      console.error('Error saving workout:', error);
       setSaveStatus('Failed to save');
       setTimeout(() => setSaveStatus(null), 2000);
     }
   };
 
-  // Pace display helpers
-  const displayDistance = (km: number) => (units === "km" ? `${round2(km)} km` : `${round2(kmToMi(km))} mi`);
+
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50">
@@ -361,12 +440,52 @@ export default function WorkoutPage() {
                 <h1 className="text-xl font-bold text-gray-900">Workout Builder</h1>
               </div>
             </div>
-            <Link href="/settings" className="flex items-center justify-center w-10 h-10 rounded-full bg-gray-100 hover:bg-gray-200 transition-colors">
-              <svg className="w-5 h-5 text-gray-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-              </svg>
-            </Link>
+            <div className="flex items-center gap-2">
+              <Link href="/dashboard" className="flex items-center justify-center w-10 h-10 rounded-full bg-green-100 hover:bg-green-200 transition-colors">
+                <svg className="w-5 h-5 text-green-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                </svg>
+              </Link>
+              {session ? (
+                <Link href="/settings" className="flex items-center gap-3 px-4 py-2 bg-blue-50 rounded-2xl hover:bg-blue-100 transition-colors">
+                  {session.user?.profilePicture ? (
+                    <img 
+                      src={session.user.profilePicture} 
+                      alt="Profile" 
+                      className="w-8 h-8 rounded-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-8 h-8 rounded-full bg-gradient-to-r from-blue-500 to-purple-600 flex items-center justify-center">
+                      <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                      </svg>
+                    </div>
+                  )}
+                  <div className="flex flex-col">
+                    <span className="text-sm font-semibold text-blue-900">
+                      {session.user?.firstName && session.user?.lastName 
+                        ? `${session.user.firstName} ${session.user.lastName}`
+                        : session.user?.firstName || session.user?.name || 'User'
+                      }
+                    </span>
+                    <span className="text-xs text-blue-600">
+                      {session.user?.email}
+                    </span>
+                  </div>
+                </Link>
+              ) : (
+                <Link href="/auth/signin" className="flex items-center gap-2 px-4 py-2 bg-gray-50 rounded-2xl hover:bg-gray-100 transition-colors">
+                  <div className="w-8 h-8 rounded-full bg-gray-400 flex items-center justify-center">
+                    <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                    </svg>
+                  </div>
+                  <span className="text-sm font-medium text-gray-700">
+                    Sign In
+                  </span>
+                </Link>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -381,7 +500,16 @@ export default function WorkoutPage() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                 </svg>
               </div>
-              <h2 className="text-xl font-semibold text-gray-900">Create Workout</h2>
+              <div>
+                <h2 className="text-xl font-semibold text-gray-900">
+                  {searchParams.get('name') ? 'Edit Workout' : 'Create Workout'}
+                </h2>
+                {session?.user?.id && (
+                  <p className="text-sm text-gray-600 mt-1">
+                    {searchParams.get('name') ? 'Editing' : 'Creating'} workout for {session.user.firstName || session.user.name || 'you'}
+                  </p>
+                )}
+              </div>
             </div>
             
             <div className="space-y-4">
@@ -402,22 +530,22 @@ export default function WorkoutPage() {
                 </div>
               </div>
               
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">Workout DSL</label>
-                <div className="relative">
-                  <textarea
-                    className="w-full h-32 bg-gray-50 border-0 rounded-2xl px-4 py-3 font-mono text-sm text-gray-900 placeholder-gray-500 focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all resize-none"
-                    value={dsl}
-                    onChange={(e) => setDsl(e.target.value)}
-                    placeholder="e.g. 10 min @ easy, 2 km @ 5k, 6 min @ 5k, 4 x (1 km @ 10k, 90s @ rest), 8 min @ easy"
-                  />
-                  <div className="absolute right-3 top-3">
-                    <svg className="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
-                    </svg>
-                  </div>
-                </div>
-              </div>
+                             <div>
+                 <label className="block text-sm font-medium text-gray-700 mb-2">Workout DSL</label>
+                 <div className="relative">
+                   <textarea
+                     className="w-full h-32 bg-gray-50 border-0 rounded-2xl px-4 py-3 font-mono text-sm text-gray-900 placeholder-gray-500 focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all resize-none"
+                     value={dsl}
+                     onChange={(e) => setDsl(e.target.value)}
+                     placeholder="e.g. 10 min @ easy, 2 km @ 5k, 6 min @ 5k, 4 x (1 km @ 10k, 90s @ rest), 8 min @ easy"
+                   />
+                   <div className="absolute right-3 top-3">
+                     <svg className="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
+                     </svg>
+                   </div>
+                 </div>
+               </div>
               
               {parseError ? (
                 <div className="flex items-center gap-2 p-3 bg-red-50 rounded-2xl text-red-700 text-sm">
@@ -432,6 +560,58 @@ export default function WorkoutPage() {
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                   </svg>
                   <span>✓ Parsed {steps.length} steps</span>
+                </div>
+              )}
+
+              {/* Current Paces Display */}
+              {session?.user?.id ? (
+                <div className="p-4 bg-blue-50 rounded-2xl">
+                  <div className="flex items-center gap-2 mb-3">
+                    <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                    </svg>
+                    <h4 className="text-sm font-medium text-blue-900">Your Current Paces</h4>
+                    {isLoadingPaces && (
+                      <div className="flex items-center gap-1 text-xs text-blue-600">
+                        <div className="w-3 h-3 border-2 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
+                        Loading...
+                      </div>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    {Object.entries(paces).map(([paceName, paceValue]) => (
+                      <div key={paceName} className="text-center">
+                        <div className="text-xs text-blue-600 font-medium uppercase">{paceName}</div>
+                                                 <div className="text-sm font-semibold text-blue-900">
+                           {Math.floor(paceValue / 60)}:{(paceValue % 60).toString().padStart(2, '0')}/km
+                         </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="text-xs text-blue-600 mt-2 text-center">
+                    Paces are automatically loaded from your profile
+                  </div>
+                </div>
+              ) : (
+                <div className="p-4 bg-amber-50 rounded-2xl">
+                  <div className="flex items-center gap-2 mb-2">
+                    <svg className="w-5 h-5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L3.34 16.5c-.77.833.192 2.5 1.732 2.5z" />
+                    </svg>
+                    <h4 className="text-sm font-medium text-amber-900">Using Default Paces</h4>
+                  </div>
+                  <div className="text-xs text-amber-700 mb-2">
+                    You&apos;re using sample paces. Sign in to use your personalized paces from your profile.
+                  </div>
+                  <Link 
+                    href="/auth/signin" 
+                    className="inline-flex items-center gap-2 px-3 py-2 bg-amber-600 text-white text-xs font-medium rounded-xl hover:bg-amber-700 transition-colors"
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1" />
+                    </svg>
+                    Sign In
+                  </Link>
                 </div>
               )}
               
@@ -470,7 +650,7 @@ export default function WorkoutPage() {
                         <svg className="w-4 h-4 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
                         </svg>
-                        <span>Target: {displayDistance(s.targetDistanceKm)}</span>
+                        <span>Target: {round2(s.targetDistanceKm)} km</span>
                         {s.durationSec && (
                           <>
                             <span className="text-gray-400">•</span>
@@ -493,7 +673,7 @@ export default function WorkoutPage() {
                             <svg className="w-4 h-4 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
                             </svg>
-                            <span>~{displayDistance(s.targetDistanceKm)}</span>
+                            <span>~{round2(s.targetDistanceKm)} km</span>
                           </>
                         )}
                       </div>
@@ -511,23 +691,41 @@ export default function WorkoutPage() {
             ))}
           </div>
           <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
-            <button 
-              onClick={saveWorkout}
-              className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-blue-600 text-white font-medium shadow-lg hover:bg-blue-700 hover:shadow-xl transition-all"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v8m4-4H8" />
-              </svg>
-              Save Workout
-            </button>
+            {session?.user?.id ? (
+              <button 
+                onClick={saveWorkout}
+                className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-blue-600 text-white font-medium shadow-lg hover:bg-blue-700 hover:shadow-xl transition-all"
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v8m4-4H8" />
+                </svg>
+                {searchParams.get('name') ? 'Update Workout' : 'Save Workout'}
+              </button>
+            ) : (
+              <div className="flex items-center gap-2 px-4 py-2 bg-amber-50 text-amber-700 rounded-2xl text-sm">
+                <svg className="w-5 h-5 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L3.34 16.5c-.77.833.192 2.5 1.732 2.5z" />
+                </svg>
+                <span>Sign in to save workouts</span>
+              </div>
+            )}
             <Link 
-              href={`/workout/execute?name=${encodeURIComponent(name)}&dsl=${encodeURIComponent(dsl)}&units=${units}`}
+              href={`/workout/execute?name=${encodeURIComponent(name)}&dsl=${encodeURIComponent(dsl)}&paces=${encodeURIComponent(JSON.stringify(paces))}`}
               className="inline-flex items-center gap-3 px-6 py-3 bg-emerald-600 text-white rounded-2xl text-base font-semibold shadow-lg hover:shadow-xl transform hover:scale-105 transition-all"
             >
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h1m4 0h1m-6 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h1m4 0h1m-6 4h.01M21 12a9 9 0 0118 0z" />
               </svg>
               Start
+            </Link>
+            <Link 
+              href="/test-timer"
+              className="inline-flex items-center gap-3 px-4 py-3 bg-blue-600 text-white rounded-2xl text-sm font-medium shadow-lg hover:shadow-xl transform hover:scale-105 transition-all"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              Test Timer
             </Link>
             {saveStatus && (
               <span className="text-sm text-gray-600">{saveStatus}</span>
@@ -571,5 +769,21 @@ export default function WorkoutPage() {
         </section>
       </div>
     </div>
+  );
+}
+
+// Wrapper component with Suspense boundary
+export default function WorkoutPage() {
+  return (
+    <Suspense fallback={
+      <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50 flex items-center justify-center">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-32 w-32 border-b-2 border-blue-600 mx-auto mb-4"></div>
+          <p className="text-gray-600">Loading workout builder...</p>
+        </div>
+      </div>
+    }>
+      <WorkoutPageContent />
+    </Suspense>
   );
 } 

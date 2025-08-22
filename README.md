@@ -1,4 +1,15 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Running Coach - Professional Running Workout Coach
+
+A professional running workout coach application built with Next.js that provides GPS tracking, interval training, and **background workout processing** - your workout continues even when the app is minimized or your device is locked!
+
+## 🚀 Key Features
+
+- **🏃‍♂️ Workout Builder**: Create custom interval workouts using a simple DSL
+- **📍 GPS Tracking**: Real-time distance and pace monitoring
+- **⏱️ Background Processing**: Workouts continue running in the background
+- **🔔 Smart Notifications**: Get notified of step changes and workout progress
+- **💾 Offline Support**: Workout data cached locally for offline access
+- **📱 PWA Ready**: Installable as a native app with full background capabilities
 
 ## Getting Started
 
@@ -20,12 +31,32 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
-## Learn More
+## 🔧 Background Workout Functionality
+
+The app uses advanced web technologies to keep your workouts running even when the app is in the background:
+
+- **Service Worker**: Handles background processing and workout timing
+- **Background Sync API**: Continues workout execution when minimized
+- **Periodic Sync**: Updates workout state every 30 seconds
+- **Local Notifications**: Keeps you informed of workout progress
+- **State Persistence**: Automatically restores workout state when returning to app
+
+For detailed information about background functionality, see [BACKGROUND_WORKOUT_README.md](./BACKGROUND_WORKOUT_README.md).
+
+## 🌐 Browser Support
+
+- **Full Support**: Chrome, Edge, Samsung Internet, Opera
+- **Partial Support**: Firefox, Safari
+- **Not Supported**: Internet Explorer, older mobile browsers
+
+## 📚 Learn More
 
 To learn more about Next.js, take a look at the following resources:
 
 - [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
 - [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- [Progressive Web Apps](https://web.dev/progressive-web-apps/) - learn about PWA features
+- [Background Sync API](https://web.dev/background-sync/) - understand background processing
 
 You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
 

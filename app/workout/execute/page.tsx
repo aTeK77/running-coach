@@ -1,9 +1,21 @@
 'use client'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useSession } from "next-auth/react";
+import {
+  initializeBackgroundWorkout,
+  startBackgroundWorkout,
+  stopBackgroundWorkout,
+  updateBackgroundWorkout,
+  getWorkoutFromCache,
+  clearWorkoutCache,
+  showLocalNotification,
+  onVisibilityChange,
+  type BackgroundWorkoutData
+} from "../../../lib/background-workout";
 
 // ===================== Types =====================
-type PaceLabel = "easy" | "marathon" | "half" | "10k" | "5k" | "threshold" | "custom" | (string & {});
+type PaceLabel = "easy" | "marathon" | "half" | "10k" | "5k" | "threshold" | "jogging" | (string & {});
 
 type Units = "km" | "mi";
 
@@ -48,7 +60,7 @@ const clamp = (n: number, a: number, b: number) => Math.max(a, Math.min(b, n));
 
 const pad2 = (n: number) => n.toString().padStart(2, "0");
 const fmtMinSec = (s: number) => {
-  if (!isFinite(s)) return "-:--";
+  if (!isFinite(s) || s < 0) return "0:00";
   const m = Math.floor(s / 60);
   const ss = Math.round(s % 60);
   return `${m}:${pad2(ss)}`;
@@ -82,18 +94,18 @@ function resolveInterval(interval: Interval, paces: UserPaces): Interval & { exp
 
 // ===================== DSL Parser =====================
 class Tok {
-  constructor(public type: string, public text: string) {}
+  constructor(public type: string, public text: string) { }
 }
 
 function tokenize(input: string): Tok[] {
   const tokens: Tok[] = [];
-  const re = /(@)|x|\(|\)|,|km|min|mi|m|sec|s|5k|10k|easy|rest|threshold|half|marathon|custom|(\d+\.?\d*)|\w[\w-]*|\s+/gi;
+  const re = /(@)|x|\(|\)|,|km|min|mi|m|sec|s|5k|10k|easy|rest|threshold|half|marathon|jogging|(\d+\.?\d*)|\w[\w-]*|\s+/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(input))) {
     const t = m[0];
     if (/^\s+$/.test(t)) continue;
     let type = "word";
-    if (/^(5k|10k|easy|rest|threshold|half|marathon|custom)$/i.test(t)) type = "pace";
+    if (/^(5k|10k|easy|rest|threshold|half|marathon|jogging)$/i.test(t)) type = "pace";
     else if (/^\d/.test(t)) type = "num";
     else if (t === "@") type = "at";
     else if (t.toLowerCase() === "x") type = "x";
@@ -171,7 +183,7 @@ function parseDSL(dsl: string, units: Units): Array<Interval | Repeat> {
 
   function parseSegment(): Interval {
     // Try rest first
-    if (peek()?.type === "rest" ) {
+    if (peek()?.type === "rest") {
       try {
         const r = parseRest();
         return r;
@@ -332,14 +344,16 @@ function speak(text: string) {
     u.pitch = 1.0;
     window.speechSynthesis.cancel();
     window.speechSynthesis.speak(u);
-  } catch {}
+  } catch { }
 }
 
 export default function WorkoutExecutePage() {
+  const { data: session } = useSession();
+
   // Get workout data from URL params
   const [units, setUnits] = useState<Units>("km");
-  const [paces] = useState<UserPaces>({
-    easy: 330, "5k": 220, "10k": 230, threshold: 240, marathon: 270, half: 255, custom: 260
+  const [paces, setPaces] = useState<UserPaces>({
+    easy: 330, "5k": 220, "10k": 230, threshold: 240, marathon: 270, half: 255, jogging: 260
   });
 
   // Get workout data from URL parameters
@@ -352,13 +366,55 @@ export default function WorkoutExecutePage() {
       const urlParams = new URLSearchParams(window.location.search);
       const workoutName = urlParams.get('name');
       const workoutDsl = urlParams.get('dsl');
-      const workoutUnits = urlParams.get('units') as Units;
-      
+      const workoutPaces = urlParams.get('paces');
+
       if (workoutName) setName(workoutName);
       if (workoutDsl) setDsl(workoutDsl);
-      if (workoutUnits) setUnits(workoutUnits);
+
+      // Only set paces from URL if no profile paces exist yet
+      if (workoutPaces && !session?.user?.id) {
+        try {
+          const parsedPaces = JSON.parse(workoutPaces);
+          setPaces(parsedPaces);
+        } catch (error) {
+          console.error('Error parsing paces from URL:', error);
+        }
+      }
     }
-  }, []);
+  }, [session?.user?.id]);
+
+  // Fetch user's units and paces from profile
+  useEffect(() => {
+    const fetchUserSettings = async () => {
+      if (!session?.user?.id) return;
+
+      try {
+        const response = await fetch('/api/users/me');
+        if (response.ok) {
+          const data = await response.json();
+          if (data.success && data.data) {
+            const userData = data.data;
+
+            // Update units if they exist
+            if (userData.units) {
+              setUnits(userData.units);
+            }
+
+            // Update paces if they exist (prioritize profile paces over URL parameters)
+            if (userData.paces) {
+              setPaces(userData.paces);
+            }
+          }
+        }
+      } catch (error) {
+        console.error('Error fetching user settings:', error);
+      }
+    };
+
+    fetchUserSettings();
+  }, [session?.user?.id]);
+
+
 
   const [parseError, setParseError] = useState<string | null>(null);
   const blocks = useMemo(() => {
@@ -377,14 +433,115 @@ export default function WorkoutExecutePage() {
 
   // Execution State
   const [running, setRunning] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
   const [remainingSec, setRemainingSec] = useState<number | null>(null);
   const [gpsMode] = useState(true);
   const [coveredKm, setCoveredKm] = useState(0);
   const [stepCoveredKm, setStepCoveredKm] = useState(0);
+  const [workoutStartTime, setWorkoutStartTime] = useState<number | null>(null);
+  const [currentTime, setCurrentTime] = useState(Date.now());
   const lastPosRef = useRef<GeolocationPosition | null>(null);
+  
+  // Pace tracking state
+  const [stepStartTime, setStepStartTime] = useState<number | null>(null);
+  const [_stepStartDistance, setStepStartDistance] = useState<number>(0);
+  const [lastSecondDistance, setLastSecondDistance] = useState<number>(0);
+  const [lastSecondTime, setLastSecondTime] = useState<number>(0);
+  
+  // Pause state tracking
+  const [pauseStartTime, setPauseStartTime] = useState<number | null>(null);
+  const [pauseStartRemainingSec, setPauseStartRemainingSec] = useState<number | null>(null);
+  const [_pauseStartStepCoveredKm, setPauseStartStepCoveredKm] = useState<number>(0);
+  const [_pauseStartStepStartTime, setPauseStartStepStartTime] = useState<number | null>(null);
+  const [_pauseStartTimerStart, setPauseStartTimerStart] = useState<number | null>(null);
+  const [isResuming, setIsResuming] = useState(false);
+
+  // Background workout state
+  const [backgroundSupported, setBackgroundSupported] = useState(false);
+  const [isAppInBackground, setIsAppInBackground] = useState(false);
+  const [_lastBackgroundUpdate, setLastBackgroundUpdate] = useState<number>(0);
 
   const { supported: geoSupported, position, error: geoError } = useGeolocation(running && gpsMode);
+
+  // Initialize background workout functionality
+  useEffect(() => {
+    const initBackground = async () => {
+      try {
+        const supported = await initializeBackgroundWorkout();
+        setBackgroundSupported(supported);
+
+        if (supported) {
+          console.log('Background workout functionality initialized');
+
+          // Check for existing workout in cache
+          const cachedWorkout = await getWorkoutFromCache();
+          if (cachedWorkout && cachedWorkout.running) {
+            console.log('Found cached workout, restoring...');
+            // Restore workout state from cache
+            setRunning(true);
+            setStepIndex(cachedWorkout.currentStepIndex);
+            setRemainingSec(cachedWorkout.remainingTime || null);
+            setCoveredKm(cachedWorkout.coveredKm || 0);
+            setStepCoveredKm(cachedWorkout.stepCoveredKm || 0);
+            
+            // Restore workout start time for total elapsed time calculation
+            if (cachedWorkout.startTime) {
+              setWorkoutStartTime(cachedWorkout.startTime);
+              setCurrentTime(Date.now());
+            }
+          }
+        }
+      } catch (error) {
+        console.error('Failed to initialize background workout:', error);
+      }
+    };
+
+    initBackground();
+  }, []);
+
+  // Listen for visibility changes
+  useEffect(() => {
+    const cleanup = onVisibilityChange((isHidden) => {
+      setIsAppInBackground(isHidden);
+
+      if (isHidden && running) {
+        console.log('App went to background, updating background workout...');
+        setLastBackgroundUpdate(Date.now());
+
+        // Update background workout data
+        if (backgroundSupported) {
+          updateBackgroundWorkoutInBackground();
+        }
+      }
+    });
+
+    return cleanup;
+  }, [running, backgroundSupported]);
+
+  // Function to update background workout data
+  const updateBackgroundWorkoutInBackground = useCallback(async () => {
+    if (!backgroundSupported || !running) return;
+    
+    try {
+      const workoutData: BackgroundWorkoutData = {
+        steps,
+        currentStepIndex: stepIndex,
+        startTime: Date.now() - (remainingSec || 0) * 1000,
+        remainingTime: remainingSec || undefined,
+        running: true,
+        workoutName: name,
+        totalSteps: steps.length,
+        coveredKm,
+        stepCoveredKm
+      };
+      
+      await updateBackgroundWorkout(workoutData);
+      console.log('Background workout updated');
+    } catch (error) {
+      console.error('Failed to update background workout:', error);
+    }
+  }, [backgroundSupported, running, steps, stepIndex, remainingSec, name, coveredKm, stepCoveredKm]);
 
   // When workout/steps change, reset index
   useEffect(() => {
@@ -392,21 +549,47 @@ export default function WorkoutExecutePage() {
     setRemainingSec(null);
     setCoveredKm(0);
     setStepCoveredKm(0);
+    setStepStartTime(null);
+    setStepStartDistance(0);
+    setLastSecondDistance(0);
+    setLastSecondTime(0);
+    setPaused(false);
+    setPauseStartTime(null);
+    setPauseStartRemainingSec(null);
+    setPauseStartStepCoveredKm(0);
+    setPauseStartStepStartTime(null);
+    setPauseStartTimerStart(null);
+    setIsResuming(false);
+    setWorkoutStartTime(null);
+    setCurrentTime(Date.now());
   }, [steps.length]);
+
+  // Handle step changes for pace tracking
+  useEffect(() => {
+    if (running && !paused && steps.length > 0) {
+      setStepStartTime(Date.now());
+      setStepStartDistance(coveredKm);
+    }
+  }, [stepIndex, running, paused, steps.length, coveredKm]);
 
   // Handle GPS accumulation
   useEffect(() => {
-    if (!running || !gpsMode) return;
+    if (!running || paused || !gpsMode) return;
     if (!position) return;
     if (lastPosRef.current) {
       const km = haversineKm(lastPosRef.current.coords, position.coords);
       if (km > 0 && km < 0.2) {
         setCoveredKm((x) => x + km);
         setStepCoveredKm((x) => x + km);
+        
+        // Update live pace tracking
+        const now = Date.now();
+        setLastSecondDistance(coveredKm);
+        setLastSecondTime(now);
       }
     }
     lastPosRef.current = position;
-  }, [position, running, gpsMode]);
+  }, [stepCoveredKm, running, paused, gpsMode, stepIndex, steps]);
 
   const advanceStep = useCallback(() => {
     setStepIndex((idx) => {
@@ -417,50 +600,130 @@ export default function WorkoutExecutePage() {
         return idx;
       }
       setStepCoveredKm(0);
+      setStepStartTime(Date.now());
+      setStepStartDistance(coveredKm);
       return next;
     });
-  }, [steps.length]);
+  }, [steps.length, coveredKm]);
+
+  // Calculate current step pace (distance/time in current step)
+  const currentStepPace = useMemo(() => {
+    if (!stepStartTime || !running || paused) return null;
+    const stepTime = (Date.now() - stepStartTime) / 1000; // seconds
+    const stepDistance = stepCoveredKm;
+    if (stepTime <= 0 || stepDistance <= 0) return null;
+    return stepDistance / stepTime; // km/s
+  }, [stepStartTime, stepCoveredKm, running, paused]);
+
+  // Calculate live pace (distance/time in last second)
+  const livePace = useMemo(() => {
+    if (!running || paused || !gpsMode) return null;
+    const now = Date.now();
+    const timeDiff = (now - lastSecondTime) / 1000; // seconds
+    if (timeDiff < 0.5 || timeDiff > 2) return null; // Only show if we have recent data
+    
+    const distanceDiff = coveredKm - lastSecondDistance;
+    if (distanceDiff <= 0) return null;
+    
+    return distanceDiff / timeDiff; // km/s
+  }, [stepCoveredKm, running, paused, gpsMode, coveredKm, lastSecondDistance, lastSecondTime]);
+
+  // Calculate total workout elapsed time
+  const totalElapsedTime = useMemo(() => {
+    if (!workoutStartTime || !running) return 0;
+    
+    // If paused, calculate time up to when it was paused
+    if (paused && pauseStartTime) {
+      const elapsed = pauseStartTime - workoutStartTime;
+      return Math.max(0, Math.floor(elapsed / 1000)); // seconds
+    }
+    
+    // If running, calculate current elapsed time
+    const elapsed = currentTime - workoutStartTime;
+    return Math.max(0, Math.floor(elapsed / 1000)); // seconds
+  }, [workoutStartTime, running, paused, pauseStartTime, currentTime]);
+
+  // Calculate current step elapsed time (accounting for pauses)
+  const stepElapsedTime = useMemo(() => {
+    if (!stepStartTime || !running) return 0;
+    
+    // If paused, calculate time up to when it was paused
+    if (paused && pauseStartTime) {
+      const elapsed = pauseStartTime - stepStartTime;
+      return Math.max(0, Math.floor(elapsed / 1000)); // seconds
+    }
+    
+    // If running, calculate current elapsed time
+    const elapsed = currentTime - stepStartTime;
+    return Math.max(0, Math.floor(elapsed / 1000)); // seconds
+  }, [stepStartTime, running, paused, pauseStartTime, currentTime]);
 
   // Timer loop for time-based countdown
   const timerRef = useRef<number | null>(null);
+  const startTimeRef = useRef<number | null>(null);
+  
   useEffect(() => {
-    if (!running) return;
-    function startTimer(duration: number) {
-      const start = Date.now();
-      setRemainingSec(duration);
-      if (timerRef.current) window.clearInterval(timerRef.current);
-      timerRef.current = window.setInterval(() => {
-        const elapsed = Math.floor((Date.now() - start) / 1000);
-        const remain = Math.max(0, Math.round(duration - elapsed));
-        setRemainingSec(remain);
-        if (elapsed >= duration) {
-          window.clearInterval(timerRef.current!);
-          timerRef.current = null;
-          advanceStep();
-        }
-      }, 250);
-    }
-
+    if (!running || paused || isResuming) return;
+    
     const current = steps[stepIndex];
     if (!current) return;
+
+    // Only start timer if we don't already have one running
+    if (timerRef.current) return;
+
+    console.log('Starting timer for step:', { 
+      stepIndex, 
+      mode: current.mode, 
+      duration: current.durationSec
+    });
 
     speak(`Next: ${current.text}`);
 
     if (current.mode === "time" || !gpsMode || !current.targetDistanceKm) {
       const dur = current.durationSec || 0;
-      startTimer(dur);
+      
+      // If we have remaining time (from pause/resume), calculate start time
+      // Otherwise start from now with full duration
+      if (remainingSec !== null && remainingSec < dur) {
+        // We're resuming - calculate start time based on elapsed time
+        const elapsedSoFar = dur - remainingSec;
+        startTimeRef.current = Date.now() - (elapsedSoFar * 1000);
+      } else {
+        // Starting fresh - start from now
+        startTimeRef.current = Date.now();
+        setRemainingSec(dur);
+      }
+      
+      timerRef.current = window.setInterval(() => {
+        if (!startTimeRef.current) return;
+        
+        const elapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+        const remain = Math.max(0, Math.round(dur - elapsed));
+        setRemainingSec(remain);
+        
+        if (elapsed >= dur) {
+          window.clearInterval(timerRef.current!);
+          timerRef.current = null;
+          startTimeRef.current = null;
+          advanceStep();
+        }
+      }, 250);
     } else {
       setRemainingSec(null);
     }
 
     return () => {
-      if (timerRef.current) window.clearInterval(timerRef.current);
+      if (timerRef.current) {
+        window.clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      startTimeRef.current = null;
     };
-  }, [running, stepIndex, steps, gpsMode, advanceStep]);
+  }, [gpsMode, steps.length]);
 
   // Finish distance step when enough distance covered
   useEffect(() => {
-    if (!running) return;
+    if (!running || paused) return;
     const current = steps[stepIndex];
     if (!current) return;
     if (gpsMode && current.mode === "distance" && current.targetDistanceKm != null) {
@@ -468,22 +731,212 @@ export default function WorkoutExecutePage() {
         advanceStep();
       }
     }
-  }, [stepCoveredKm, running, gpsMode, stepIndex, steps, advanceStep]);
+  }, [stepCoveredKm, running, paused, gpsMode, stepIndex, steps]);
 
-  const startWorkout = useCallback(() => {
+  // Update total elapsed time every second when workout is running
+  useEffect(() => {
+    if (!running || !workoutStartTime) return;
+    
+    const interval = setInterval(() => {
+      setCurrentTime(Date.now());
+    }, 1000);
+    
+    return () => clearInterval(interval);
+  }, [running, workoutStartTime]);
+
+  const startWorkout = useCallback(async () => {
     if (steps.length === 0) return;
+    
     setCoveredKm(0);
     setStepCoveredKm(0);
     lastPosRef.current = null;
     setStepIndex(0);
     setRunning(true);
-  }, [steps.length]);
+    setPaused(false);
+    const now = Date.now();
+    setWorkoutStartTime(now);
+    setCurrentTime(now);
+    
+    // Reset pause tracking
+    setPauseStartTime(null);
+    setPauseStartRemainingSec(null);
+    setPauseStartStepCoveredKm(0);
+    setPauseStartStepStartTime(null);
+    setPauseStartTimerStart(null);
+    setIsResuming(false);
+    
+    // Initialize step pace tracking
+    setStepStartTime(now);
+    setStepStartDistance(0);
+    setLastSecondDistance(0);
+    setLastSecondTime(now);
+    
+    // Don't set remaining time here - the timer effect will handle it
+    setRemainingSec(null);
+    
+    // Start background workout if supported
+    if (backgroundSupported) {
+      try {
+        const workoutData: BackgroundWorkoutData = {
+          steps,
+          currentStepIndex: 0,
+          startTime: Date.now(),
+          running: true,
+          workoutName: name,
+          totalSteps: steps.length,
+          coveredKm: 0,
+          stepCoveredKm: 0
+        };
+        
+        await startBackgroundWorkout(workoutData);
+        console.log('Background workout started');
+        
+        // Show notification
+        showLocalNotification('Workout Started', {
+          body: `${name} - ${steps.length} steps`,
+          icon: '/icon-192.png',
+          tag: 'workout-start'
+        });
+      } catch (error) {
+        console.error('Failed to start background workout:', error);
+      }
+    }
+  }, [steps.length, backgroundSupported, steps, name, gpsMode]);
 
-  const stopWorkout = useCallback(() => {
+  const pauseWorkout = useCallback(() => {
+    setPaused(true);
+    setPauseStartTime(Date.now());
+    setPauseStartRemainingSec(remainingSec);
+    setPauseStartStepCoveredKm(stepCoveredKm);
+    setPauseStartStepStartTime(stepStartTime);
+    setPauseStartTimerStart(Date.now());
+    
+    // Clear the timer and preserve the remaining time
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    // Clear the start time reference
+    if (startTimeRef.current) {
+      startTimeRef.current = null;
+    }
+    
+    // Show notification
+    showLocalNotification('Workout Paused', {
+      body: `${name} - Workout paused`,
+      icon: '/icon-192.png',
+      tag: 'workout-pause'
+    });
+  }, [name, remainingSec, stepCoveredKm, stepStartTime]);
+
+  const resumeWorkout = useCallback(() => {
+    setPaused(false);
+    setIsResuming(true);
+    
+    // Adjust workout start time to account for pause duration
+    if (pauseStartTime && workoutStartTime) {
+      const pauseDuration = Date.now() - pauseStartTime;
+      const newWorkoutStartTime = workoutStartTime + pauseDuration;
+      setWorkoutStartTime(newWorkoutStartTime);
+    }
+    
+    // Don't adjust stepStartTime - this preserves the original step start time
+    // The stepElapsedTime calculation will handle the pause correctly
+    
+    // Set the remaining time to what it was when paused
+    // The timer effect will handle restarting the timer
+    if (pauseStartRemainingSec !== null) {
+      setRemainingSec(pauseStartRemainingSec);
+    }
+    
+    // Clear pause tracking
+    setPauseStartTime(null);
+    setPauseStartRemainingSec(null);
+    setPauseStartStepCoveredKm(0);
+    setPauseStartStepStartTime(null);
+    setPauseStartTimerStart(null);
+    
+    // Reset resuming flag after a short delay
+    setTimeout(() => setIsResuming(false), 100);
+    
+    // Show notification
+    showLocalNotification('Workout Resumed', {
+      body: `${name} - Workout resumed`,
+      icon: '/icon-192.png',
+      tag: 'workout-resume'
+    });
+  }, [name, pauseStartRemainingSec, pauseStartTime, workoutStartTime, _pauseStartStepStartTime]);
+
+  const restartCurrentStep = useCallback(() => {
+    // Reset current step progress
+    setStepCoveredKm(0);
+    
+    // Reset step timing
+    const now = Date.now();
+    setStepStartTime(now);
+    setStepStartDistance(coveredKm);
+    
+    // Clear any existing timer
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    // Clear the start time reference
+    if (startTimeRef.current) {
+      startTimeRef.current = null;
+    }
+    
+    // Reset remaining time for current step
+    // The timer effect will handle starting the timer
+    const current = steps[stepIndex];
+    if (current && (current.mode === "time" || !gpsMode || !current.targetDistanceKm)) {
+      setRemainingSec(current.durationSec || 0);
+    } else {
+      setRemainingSec(null);
+    }
+    
+    // Clear any pause state for this step
+    setPauseStartTime(null);
+    setPauseStartRemainingSec(null);
+    setPauseStartStepCoveredKm(0);
+    setPauseStartStepStartTime(null);
+    setPauseStartTimerStart(null);
+    
+    // Show notification
+    showLocalNotification('Step Restarted', {
+      body: `${name} - Current step restarted`,
+      icon: '/icon-192.png',
+      tag: 'step-restart'
+    });
+  }, [steps, stepIndex, gpsMode, coveredKm, name]);
+
+  const stopWorkout = useCallback(async () => {
     setRunning(false);
+    setPaused(false);
+    setWorkoutStartTime(null);
+    setCurrentTime(Date.now());
     if (timerRef.current) window.clearInterval(timerRef.current);
     timerRef.current = null;
-  }, []);
+    if (startTimeRef.current) startTimeRef.current = null;
+
+    // Stop background workout if supported
+    if (backgroundSupported) {
+      try {
+        await stopBackgroundWorkout();
+        await clearWorkoutCache();
+        console.log('Background workout stopped');
+
+        // Show notification
+        showLocalNotification('Workout Stopped', {
+          body: `${name} - Workout completed or stopped`,
+          icon: '/icon-192.png',
+          tag: 'workout-stop'
+        });
+      } catch (error) {
+        console.error('Failed to stop background workout:', error);
+      }
+    }
+  }, [backgroundSupported, name]);
 
   const current = steps[stepIndex];
   const totalSteps = steps.length;
@@ -497,6 +950,17 @@ export default function WorkoutExecutePage() {
     return units === "km" ? `${perKm}/km` : `${fmtMinSec(secPerKm / 0.621371)}/mi`;
   };
 
+  // Format pace from km/s to min/km or min/mi
+  const formatPace = (kmPerSec: number | null) => {
+    if (!kmPerSec || kmPerSec <= 0) return "-:--/km";
+    const secPerKm = 1 / kmPerSec;
+    const minPerKm = secPerKm / 60;
+    const min = Math.floor(minPerKm);
+    const sec = Math.round((minPerKm - min) * 60);
+    const paceStr = `${min}:${sec.toString().padStart(2, '0')}`;
+    return units === "km" ? `${paceStr}/km` : `${fmtMinSec(secPerKm / 0.621371)}/mi`;
+  };
+
   // Show loading state while reading URL params
   if (!name || !dsl) {
     return (
@@ -505,8 +969,8 @@ export default function WorkoutExecutePage() {
         <div className="sticky top-0 z-10 bg-white/80 backdrop-blur-md shadow-sm">
           <div className="max-w-4xl mx-auto px-4 py-4">
             <div className="flex items-center gap-3">
-              <Link 
-                href="/workout" 
+              <Link
+                href="/workout"
                 className="flex items-center justify-center w-10 h-10 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors"
               >
                 <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -525,19 +989,19 @@ export default function WorkoutExecutePage() {
           </div>
         </div>
 
-                 <div className="max-w-4xl mx-auto px-4 pb-8 space-y-6">
-           <div className="bg-white rounded-3xl p-6 shadow-lg shadow-blue-100/50">
-             <div className="flex items-center gap-3 mb-4">
-               <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center">
-                 <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                 </svg>
-               </div>
-               <h2 className="text-xl font-semibold text-blue-800">Loading Workout...</h2>
-             </div>
-             <p className="text-blue-700">Please wait while we load your workout data.</p>
-           </div>
-         </div>
+        <div className="max-w-4xl mx-auto px-4 pb-8 space-y-6">
+          <div className="bg-white rounded-3xl p-6 shadow-lg shadow-blue-100/50">
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center">
+                <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+              </div>
+              <h2 className="text-xl font-semibold text-blue-800">Loading Workout...</h2>
+            </div>
+            <p className="text-blue-700">Please wait while we load your workout data.</p>
+          </div>
+        </div>
       </div>
     );
   }
@@ -549,8 +1013,8 @@ export default function WorkoutExecutePage() {
         <div className="sticky top-0 z-10 bg-white/80 backdrop-blur-md shadow-sm">
           <div className="max-w-4xl mx-auto px-4 py-4">
             <div className="flex items-center gap-3">
-              <Link 
-                href="/workout" 
+              <Link
+                href="/workout"
                 className="flex items-center justify-center w-10 h-10 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors"
               >
                 <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -569,25 +1033,25 @@ export default function WorkoutExecutePage() {
           </div>
         </div>
 
-                 <div className="max-w-4xl mx-auto px-4 pb-8 space-y-6">
-           <div className="bg-white rounded-3xl p-6 shadow-lg shadow-red-100/50">
-             <div className="flex items-center gap-3 mb-4">
-               <div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center">
-                 <svg className="w-5 h-5 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                 </svg>
-               </div>
-               <h2 className="text-xl font-semibold text-red-800">Workout Parse Error</h2>
-             </div>
-             <p className="text-red-700 mb-4">{parseError}</p>
-             <Link href="/workout" className="inline-flex items-center gap-2 px-4 py-2 bg-red-600 text-white rounded-2xl hover:bg-red-700 transition-all shadow-lg hover:shadow-xl">
-               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-               </svg>
-               Fix Workout
-             </Link>
-           </div>
-         </div>
+        <div className="max-w-4xl mx-auto px-4 pb-8 space-y-6">
+          <div className="bg-white rounded-3xl p-6 shadow-lg shadow-red-100/50">
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center">
+                <svg className="w-5 h-5 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              </div>
+              <h2 className="text-xl font-semibold text-red-800">Workout Parse Error</h2>
+            </div>
+            <p className="text-red-700 mb-4">{parseError}</p>
+            <Link href="/workout" className="inline-flex items-center gap-2 px-4 py-2 bg-red-600 text-white rounded-2xl hover:bg-red-700 transition-all shadow-lg hover:shadow-xl">
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+              </svg>
+              Fix Workout
+            </Link>
+          </div>
+        </div>
       </div>
     );
   }
@@ -599,8 +1063,8 @@ export default function WorkoutExecutePage() {
         <div className="max-w-4xl mx-auto px-4 py-4">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <Link 
-                href="/workout" 
+              <Link
+                href="/workout"
                 className="flex items-center justify-center w-10 h-10 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors"
               >
                 <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -616,177 +1080,222 @@ export default function WorkoutExecutePage() {
                 <h1 className="text-xl font-bold text-gray-900">Workout Execution</h1>
               </div>
             </div>
-            <Link href="/settings" className="flex items-center justify-center w-10 h-10 rounded-full bg-gray-100 hover:bg-gray-200 transition-colors">
-              <svg className="w-5 h-5 text-gray-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-              </svg>
-            </Link>
+            <div className="flex items-center gap-2">
+              {session ? (
+                <Link href="/settings" className="flex items-center gap-3 px-4 py-2 bg-blue-50 rounded-2xl hover:bg-blue-100 transition-colors">
+                  {session.user?.profilePicture ? (
+                    <img
+                      src={session.user.profilePicture}
+                      alt="Profile"
+                      className="w-8 h-8 rounded-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-8 h-8 rounded-full bg-gradient-to-r from-blue-500 to-purple-600 flex items-center justify-center">
+                      <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                      </svg>
+                    </div>
+                  )}
+                  <div className="flex flex-col">
+                    <span className="text-sm font-semibold text-blue-900">
+                      {session.user?.firstName && session.user?.lastName
+                        ? `${session.user.firstName} ${session.user.lastName}`
+                        : session.user?.firstName || session.user?.name || 'User'
+                      }
+                    </span>
+                  </div>
+                </Link>
+              ) : (
+                <Link href="/auth/signin" className="flex items-center gap-2 px-4 py-2 bg-gray-50 rounded-2xl hover:bg-gray-100 transition-colors">
+                  <div className="w-8 h-8 rounded-full bg-gray-400 flex items-center justify-center">
+                    <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                    </svg>
+                  </div>
+                  <span className="text-sm font-medium text-gray-700">
+                    Sign In
+                  </span>
+                </Link>
+              )}
+            </div>
           </div>
         </div>
       </div>
 
       <div className="max-w-4xl mx-auto px-4 pb-8 space-y-6">
-                 {/* Workout Info */}
-         <section className="bg-white rounded-3xl p-6 shadow-lg shadow-blue-100/50">
-           <div className="flex items-start justify-between">
-             <div className="space-y-3">
-               <div className="flex items-center gap-3">
-                 <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center">
-                   <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                   </svg>
-                 </div>
-                 <h2 className="text-xl font-semibold text-gray-900">{name}</h2>
-               </div>
-               <div className="flex flex-wrap items-center gap-4 text-sm">
-                 <div className="flex items-center gap-2 text-gray-600">
-                   <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+         {/* Live panel */}
+         <section className="bg-gradient-to-r from-emerald-500 to-teal-600 rounded-3xl p-8 shadow-xl shadow-emerald-200/50">
+           {current ? (
+             <div className="space-y-6">
+               {/* Step Description and Counter */}
+               <div className="flex items-center justify-between">
+                 <div className="text-2xl font-medium text-emerald-100">{current.text}</div>
+                 <div className="flex items-center gap-2 px-4 py-2 bg-white/20 backdrop-blur-sm rounded-2xl text-white font-medium">
+                   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
                    </svg>
-                   <span>Total Steps: {totalSteps}</span>
+                   Step {Math.min(stepIndex + 1, totalSteps)} / {totalSteps}
                  </div>
-                 <div className="flex items-center gap-2 text-gray-600">
-                   <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-1.447-.894L15 4m0 13V4m0 0L9 7" />
-                   </svg>
-                   <span>GPS Mode: {gpsMode ? "On" : "Off"}</span>
-                 </div>
-                 {!geoSupported && (
-                   <div className="flex items-center gap-2 text-amber-600">
-                     <svg className="w-4 h-4 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L3.34 16.5c-.77.833.192 2.5 1.732 2.5z" />
-                     </svg>
-                     <span>GPS not supported</span>
-                   </div>
-                 )}
-                 {geoError && (
-                   <div className="flex items-center gap-2 text-red-600">
-                     <svg className="w-4 h-4 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                     </svg>
-                     <span>{geoError}</span>
-                   </div>
-                 )}
                </div>
-             </div>
-             <Link 
-               href={`/workout/execute?name=${encodeURIComponent(name)}&dsl=${encodeURIComponent(dsl)}&units=${units}`}
-               className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-blue-600 text-white text-sm hover:bg-blue-700 transition-all shadow-lg hover:shadow-xl"
-             >
-               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-               </svg>
-               Refresh
-             </Link>
-           </div>
-         </section>
 
-                 {/* Controls */}
-         <section className="bg-white rounded-3xl p-6 shadow-lg shadow-purple-100/50">
-           <div className="flex items-center gap-3 mb-5">
-             <div className="w-10 h-10 rounded-full bg-purple-100 flex items-center justify-center">
-               <svg className="w-5 h-5 text-purple-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-               </svg>
-             </div>
-             <h2 className="text-xl font-semibold text-gray-900">Workout Controls</h2>
-           </div>
-           
-           <div className="flex flex-wrap items-center gap-4">
-             {!running ? (
-               <button 
-                 onClick={startWorkout} 
-                 className="flex items-center gap-2 px-6 py-3 rounded-2xl bg-emerald-600 text-white shadow-lg hover:bg-emerald-700 hover:shadow-xl transition-all transform hover:scale-105"
-                 disabled={steps.length === 0}
-               >
-                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h1m4 0h1m-6 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                 </svg>
-                 Start Workout
-               </button>
-             ) : (
-               <button 
-                 onClick={stopWorkout} 
-                 className="flex items-center gap-2 px-6 py-3 rounded-2xl bg-red-600 text-white shadow-lg hover:bg-red-700 hover:shadow-xl transition-all transform hover:scale-105"
-               >
-                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                 </svg>
-                 Stop Workout
-               </button>
-             )}
-             <button
-               onClick={() => setStepIndex((i) => clamp(i - 1, 0, totalSteps - 1))}
-               className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-gray-100 hover:bg-gray-200 transition-all shadow-sm hover:shadow-md"
-               disabled={totalSteps === 0}
-             >
-               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-               </svg>
-               Previous Step
-             </button>
-             <button
-               onClick={() => setStepIndex((i) => clamp(i + 1, 0, totalSteps - 1))}
-               className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-gray-100 hover:bg-gray-200 transition-all shadow-sm hover:shadow-md"
-               disabled={totalSteps === 0}
-             >
-               <span>Next Step</span>
-               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-               </svg>
-             </button>
-             <div className="flex items-center gap-2 px-4 py-3 bg-blue-50 rounded-2xl text-blue-700 font-medium">
-               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
-               </svg>
-               Step {Math.min(stepIndex + 1, totalSteps)} / {totalSteps}
-             </div>
-           </div>
-         </section>
+               {/* Main Display */}
+               <div className="grid md:grid-cols-4 gap-6 items-start">
+                 <div className="col-span-2 space-y-6">
+                   <div className="text-7xl tabular-nums font-bold text-white">
+                     {current.mode === "time" || !gpsMode || !current.targetDistanceKm ? (
+                       <>{fmtMinSec(remainingSec ?? 0)}</>
+                     ) : (
+                       <>{displayDistance(Math.max(0, (current.targetDistanceKm || 0) - stepCoveredKm))} left</>
+                     )}
+                   </div>
+                   <div className="flex items-center gap-2 text-lg text-emerald-100">
+                     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
+                     </svg>
+                     <span>Target pace: {displayPace(currentTargetPace)}</span>
+                   </div>
 
-                 {/* Live panel */}
-         <section className="bg-gradient-to-r from-emerald-500 to-teal-600 rounded-3xl p-8 shadow-xl shadow-emerald-200/50">
-           <div className="flex items-center gap-3 mb-6">
-             <div className="w-12 h-12 rounded-full bg-white/20 flex items-center justify-center">
-               <svg className="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-               </svg>
-             </div>
-             <h2 className="text-2xl font-bold text-white">Live Workout</h2>
-           </div>
-           
-           {current ? (
-             <div className="grid md:grid-cols-3 gap-6 items-start">
-               <div className="col-span-2 space-y-6">
-                 <div className="text-2xl font-medium text-emerald-100">{current.text}</div>
-                 <div className="text-7xl tabular-nums font-bold text-white">
-                   {current.mode === "time" || !gpsMode || !current.targetDistanceKm ? (
-                     <>{fmtMinSec(remainingSec ?? 0)}</>
-                   ) : (
-                     <>{displayDistance(Math.max(0, (current.targetDistanceKm || 0) - stepCoveredKm))} left</>
+                   {/* Current Step Pace and Live Pace */}
+                   <div className="grid grid-cols-2 gap-4">
+                     <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-4 text-center">
+                       <div className="text-sm text-emerald-200 mb-2">Current Step Pace</div>
+                       <div className="text-2xl tabular-nums font-bold text-white">
+                         {currentStepPace ? formatPace(currentStepPace) : '-:--/km'}
+                       </div>
+                       <div className="text-xs text-emerald-200 mt-1">
+                         {currentStepPace ? `${round2(currentStepPace * 3600)} km/h` :
+                           running ? 'Calculating pace...' : 'Start workout to begin'}
+                       </div>
+                     </div>
+
+                     <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-4 text-center">
+                       <div className="text-sm text-emerald-200 mb-2">Live Pace</div>
+                       <div className="text-2xl tabular-nums font-bold text-white">
+                         {livePace ? formatPace(livePace) : '-:--/km'}
+                       </div>
+                       <div className="text-xs text-emerald-200 mt-1">
+                         {livePace ? `${round2(livePace * 3600)} km/h` : gpsMode ? 'GPS updating...' : 'GPS disabled'}
+                       </div>
+                     </div>
+                   </div>
+                 </div>
+
+                 <div className="bg-white/10 backdrop-blur-sm rounded-3xl p-6 space-y-4">
+                   <div className="text-center">
+                     <div className="text-sm text-emerald-200 mb-1">Workout distance</div>
+                     <div className="text-4xl tabular-nums font-bold text-white">{displayDistance(coveredKm)}</div>
+                   </div>
+                   <div className="text-center">
+                     <div className="text-sm text-emerald-200 mb-1">This step</div>
+                     <div className="text-2xl tabular-nums font-bold text-white">{displayDistance(stepCoveredKm)}</div>
+                   </div>
+                   {!gpsMode && current?.mode === "distance" && (
+                     <div className="text-xs text-amber-200 bg-amber-500/20 p-2 rounded-xl text-center">
+                       GPS off: using time estimate instead of distance
+                     </div>
                    )}
                  </div>
-                 <div className="flex items-center gap-2 text-lg text-emerald-100">
-                   <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
-                   </svg>
-                   <span>Target pace: {displayPace(currentTargetPace)}</span>
+
+                 <div className="bg-white/10 backdrop-blur-sm rounded-3xl p-6 space-y-4">
+                   {running && (
+                     <div className="text-center">
+                       <div className="text-sm text-emerald-200 mb-1">Total time</div>
+                       <div className="text-2xl tabular-nums font-bold text-white">{fmtMinSec(totalElapsedTime)}</div>
+                     </div>
+                   )}
+                   {running && stepStartTime && (
+                     <div className="text-center">
+                       <div className="text-sm text-emerald-200 mb-1">Step time</div>
+                       <div className="text-2xl tabular-nums font-bold text-white">
+                         {fmtMinSec(stepElapsedTime)}
+                       </div>
+                     </div>
+                   )}
                  </div>
                </div>
 
-               <div className="bg-white/10 backdrop-blur-sm rounded-3xl p-6 space-y-4">
-                 <div className="text-center">
-                   <div className="text-sm text-emerald-200 mb-1">Workout distance</div>
-                   <div className="text-4xl tabular-nums font-bold text-white">{displayDistance(coveredKm)}</div>
+               {/* Workout Controls */}
+               <div className="pt-6 border-t border-white/20">
+                 <div className="flex flex-wrap items-center justify-center gap-4 mb-4">
+                   {!running ? (
+                     <button
+                       onClick={startWorkout}
+                       className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105"
+                       disabled={steps.length === 0}
+                       title="Start Workout"
+                     >
+                       <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                         <path d="M8 5v14l11-7z"/>
+                       </svg>
+                     </button>
+                   ) : (
+                     <>
+                       {paused ? (
+                         <button
+                           onClick={resumeWorkout}
+                           className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105"
+                           title="Resume Workout"
+                         >
+                           <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                             <path d="M8 5v14l11-7z"/>
+                           </svg>
+                         </button>
+                       ) : (
+                         <button
+                           onClick={pauseWorkout}
+                           className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105"
+                           title="Pause Workout"
+                         >
+                           <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                             <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>
+                           </svg>
+                         </button>
+                       )}
+                     </>
+                   )}
+                   <button
+                     onClick={() => setStepIndex((i) => clamp(i - 1, 0, totalSteps - 1))}
+                     className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm"
+                     disabled={totalSteps === 0}
+                     title="Previous Step"
+                   >
+                     <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                     </svg>
+                   </button>
+                   <button
+                     onClick={() => setStepIndex((i) => clamp(i + 1, 0, totalSteps - 1))}
+                     className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm"
+                     disabled={totalSteps === 0}
+                     title="Next Step"
+                   >
+                     <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                     </svg>
+                   </button>
                  </div>
-                 <div className="text-center">
-                   <div className="text-sm text-emerald-200 mb-1">This step</div>
-                   <div className="text-2xl tabular-nums font-bold text-white">{displayDistance(stepCoveredKm)}</div>
-                 </div>
-                 {!gpsMode && current?.mode === "distance" && (
-                   <div className="text-xs text-amber-200 bg-amber-500/20 p-2 rounded-xl text-center">
-                     GPS off: using time estimate instead of distance
+                 
+                 {/* Bottom Control Buttons */}
+                 {running && (
+                   <div className="flex flex-wrap items-center justify-center gap-4 pt-4 border-t border-white/10">
+                     <button
+                       onClick={restartCurrentStep}
+                       className="flex items-center justify-center w-16 h-16 rounded-2xl bg-amber-500 text-white shadow-lg hover:bg-amber-600 hover:shadow-xl transition-all transform hover:scale-105"
+                       title="Restart Step"
+                     >
+                       <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                         <path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/>
+                       </svg>
+                     </button>
+                     <button
+                       onClick={stopWorkout}
+                       className="flex items-center justify-center w-16 h-16 rounded-2xl bg-red-500 text-white shadow-lg hover:bg-red-600 hover:shadow-xl transition-all transform hover:scale-105"
+                       title="Stop Workout"
+                     >
+                       <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                         <path d="M6 6h12v12H6z"/>
+                       </svg>
+                     </button>
                    </div>
                  )}
                </div>
@@ -796,7 +1305,7 @@ export default function WorkoutExecutePage() {
            )}
          </section>
 
-                 {/* Step List */}
+         {/* Step List */}
          <section className="bg-white rounded-3xl p-6 shadow-lg shadow-gray-100/50">
            <div className="flex items-center gap-3 mb-5">
              <div className="w-10 h-10 rounded-full bg-amber-100 flex items-center justify-center">
@@ -806,22 +1315,20 @@ export default function WorkoutExecutePage() {
              </div>
              <h2 className="text-xl font-semibold text-gray-900">Workout Steps</h2>
            </div>
-           
+
            <div className="space-y-3">
              {steps.map((s, idx) => (
-               <div 
-                 key={s.idx} 
-                 className={`flex items-center gap-4 p-4 rounded-2xl transition-all ${
-                   idx === stepIndex 
-                     ? 'bg-blue-50 border-l-4 border-blue-500 shadow-md' 
+               <div
+                 key={s.idx}
+                 className={`flex items-center gap-4 p-4 rounded-2xl transition-all ${idx === stepIndex
+                     ? 'bg-blue-50 border-l-4 border-blue-500 shadow-md'
                      : 'bg-gray-50 hover:bg-gray-100'
-                 }`}
+                   }`}
                >
-                 <div className={`flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center text-sm font-semibold shadow-sm ${
-                   idx === stepIndex 
-                     ? 'bg-blue-500 text-white' 
+                 <div className={`flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center text-sm font-semibold shadow-sm ${idx === stepIndex
+                     ? 'bg-blue-500 text-white'
                      : 'bg-white text-gray-600'
-                 }`}>
+                   }`}>
                    {idx + 1}
                  </div>
                  <div className="flex-1 min-w-0">
@@ -871,6 +1378,114 @@ export default function WorkoutExecutePage() {
                  </div>
                </div>
              ))}
+           </div>
+         </section>
+
+         {/* Workout Info */}
+         <section className="bg-white rounded-3xl p-6 shadow-lg shadow-blue-100/50">
+           <div className="flex items-start justify-between">
+             <div className="space-y-3">
+               <div className="flex items-center gap-3">
+                 <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center">
+                   <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                   </svg>
+                 </div>
+                 <h2 className="text-xl font-semibold text-gray-900">{name}</h2>
+               </div>
+               <div className="flex flex-wrap items-center gap-4 text-sm">
+                 <div className="flex items-center gap-2 text-gray-600">
+                   <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                   </svg>
+                   <span>Total Steps: {totalSteps}</span>
+                 </div>
+                 <div className="flex items-center gap-2 text-gray-600">
+                   <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.447-.894L15 4m0 13V4m0 0L9 7" />
+                   </svg>
+                   <span>GPS Mode: {gpsMode ? "On" : "Off"}</span>
+                 </div>
+                 <div className="flex items-center gap-2 text-gray-600">
+                   <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                   </svg>
+                   <span>Background: {backgroundSupported ? "Supported" : "Not Supported"}</span>
+                 </div>
+                 {backgroundSupported && (
+                   <div className="flex items-center gap-2 text-blue-600">
+                     <svg className="w-4 h-4 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                     </svg>
+                     <span>Background Sync Active</span>
+                   </div>
+                 )}
+                 {isAppInBackground && running && (
+                   <div className="flex items-center gap-2 text-amber-600">
+                     <svg className="w-4 h-4 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                     </svg>
+                     <span>Running in Background</span>
+                   </div>
+                 )}
+                 {!geoSupported && (
+                   <div className="flex items-center gap-2 text-amber-600">
+                     <svg className="w-4 h-4 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L3.34 16.5c-.77.833.192 2.5 1.732 2.5z" />
+                     </svg>
+                     <span>GPS not supported</span>
+                   </div>
+                 )}
+                 {geoError && (
+                   <div className="flex items-center gap-2 text-red-600">
+                     <svg className="w-4 h-4 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                     </svg>
+                     <span>{geoError}</span>
+                   </div>
+                 )}
+               </div>
+
+               {/* Current Paces Display */}
+               <div className="mt-4 p-3 bg-blue-50 rounded-2xl">
+                 <div className="flex items-center gap-2 mb-2">
+                   <svg className="w-4 h-4 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                   </svg>
+                   <span className="text-sm font-medium text-blue-900">Using Paces:</span>
+                 </div>
+                 <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                   {Object.entries(paces).map(([paceName, paceValue]) => (
+                     <div key={paceName} className="text-center">
+                       <div className="text-xs text-blue-600 font-medium uppercase">{paceName}</div>
+                       <div className="text-xs font-semibold text-blue-900">
+                         {Math.floor(paceValue / 60)}:{(paceValue % 60).toString().padStart(2, '0')}/{units === 'km' ? 'km' : 'mi'}
+                       </div>
+                     </div>
+                   ))}
+                 </div>
+               </div>
+             </div>
+             <div className="flex items-center gap-2">
+               <Link
+                 href="/test-timer"
+                 className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-green-600 text-white text-sm hover:bg-green-700 transition-all shadow-lg hover:shadow-xl"
+               >
+                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                 </svg>
+                 Test Timer
+               </Link>
+               <Link
+                 href={`/workout/execute?name=${encodeURIComponent(name)}&dsl=${encodeURIComponent(dsl)}&paces=${encodeURIComponent(JSON.stringify(paces))}`}
+                 className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-blue-600 text-white text-sm hover:bg-blue-700 transition-all shadow-lg hover:shadow-xl"
+               >
+                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                 </svg>
+                 Refresh
+               </Link>
+             </div>
            </div>
          </section>
       </div>
