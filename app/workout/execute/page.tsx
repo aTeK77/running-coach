@@ -252,7 +252,7 @@ export default function WorkoutExecutePage() {
     return currentStepDistance;
   }, [running, currentStepDistance]);
 
-  const { supported: geoSupported, position, error: geoError } = useGeolocation(running && gpsMode);
+  const { supported: geoSupported, position, error: geoError } = useGeolocation(gpsMode);
 
   // Initialize background workout functionality
   useEffect(() => {
@@ -360,6 +360,8 @@ export default function WorkoutExecutePage() {
     setPausedStepTime(0);
   }, [steps.length]);
 
+
+
   // Handle step changes for pace tracking and announcements
   useEffect(() => {
     if (running && !paused && steps.length > 0) {
@@ -374,23 +376,32 @@ export default function WorkoutExecutePage() {
     }
   }, [stepIndex, running, paused, steps.length, totalDistance, steps]);
 
-  // Handle GPS accumulation
+  // Handle GPS accumulation and tracking
   useEffect(() => {
-    if (!running || paused || !gpsMode) return;
-    if (!position) return;
+    if (!gpsMode || !position) return;
     
-    // Add current position to GPS track (only if coordinates are valid)
+    // Always add current position to GPS track if coordinates are valid
     if (position.coords.latitude !== 0 && position.coords.longitude !== 0) {
-      setGpsTrack(prev => [...prev, {
-        lat: position.coords.latitude,
-        lng: position.coords.longitude,
-        timestamp: Date.now()
-      }]);
+      setGpsTrack(prev => {
+        // Only add if it's a new position (different from last one)
+        const lastPoint = prev[prev.length - 1];
+        if (!lastPoint || 
+            Math.abs(lastPoint.lat - position.coords.latitude) > 0.00001 || 
+            Math.abs(lastPoint.lng - position.coords.longitude) > 0.00001) {
+          return [...prev, {
+            lat: position.coords.latitude,
+            lng: position.coords.longitude,
+            timestamp: Date.now()
+          }];
+        }
+        return prev;
+      });
     }
     
-    if (lastPosRef.current) {
+    // Only accumulate distance when workout is running and not paused
+    if (running && !paused && lastPosRef.current) {
       const km = haversineKm(lastPosRef.current.coords, position.coords);
-      if (km > 0 && km < 0.2) {
+      if (km > 0 && km < 0.2) { // Filter out unrealistic jumps
         setCurrentStepDistance((x) => x + km);
         
         // Update live pace tracking
@@ -400,7 +411,7 @@ export default function WorkoutExecutePage() {
       }
     }
     lastPosRef.current = position;
-  }, [currentStepDistance, running, paused, gpsMode, stepIndex, steps, totalDistance]);
+  }, [position, gpsMode, running, paused, totalDistance]);
 
   const advanceStep = useCallback(() => {
     setStepIndex((idx) => {

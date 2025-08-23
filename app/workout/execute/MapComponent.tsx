@@ -14,10 +14,10 @@ L.Icon.Default.mergeOptions({
 
 // Custom marker icons
 const currentPositionIcon = new L.Icon({
-  iconUrl: 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTEyIDJDNi40OCAyIDIgNi40OCAyIDEyQzIgMTcuNTIgNi40OCAyMiAxMiAyMkMxNy41MiAyMiAyMiAxNy41MiAyMiAxMkMyMiA2LjQ4IDE3LjUyIDIgMTIgMloiIGZpbGw9IiNlZjQ0NDQiLz4KPHBhdGggZD0iTTEyIDZDNi40OCA2IDIgMTAuNDggMiAxNkMyIDE4LjQ4IDMuNTIgMjAgNiAyMEgxOEMyMC40OCAyMCAyMiAxOC40OCAyMiAxNkMyMiAxMC40OCAxNy41MiA2IDEyIDZaIiBmaWxsPSJ3aGl0ZSIvPgo8L3N2Zz4K',
-  iconSize: [24, 24],
-  iconAnchor: [12, 12],
-  popupAnchor: [0, -12],
+  iconUrl: 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMTIiIGZpbGw9IiNlZjQ0NDQiLz4KPHN2ZyB3aWR0aD0iMzYiIGhlaWdodD0iMzYiIHZpZXdCb3g9Ii0xMiAtMTIgMzYgMzYiIGZpbGw9Im5vbmUiPgo8Y2lyY2xlIGN4PSIxOCIgY3k9IjE4IiByPSIxOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZWY0NDQ0IiBzdHJva2Utd2lkdGg9IjIiIG9wYWNpdHk9IjAuMyIvPgo8L3N2Zz4K',
+  iconSize: [36, 36],
+  iconAnchor: [18, 18],
+  popupAnchor: [0, -18],
 });
 
 const startPositionIcon = new L.Icon({
@@ -55,25 +55,30 @@ interface MapComponentProps {
 // Map updater component
 function MapUpdater({ gpsTrack, position }: { gpsTrack: Array<{lat: number, lng: number, timestamp: number}>, position: GeolocationPosition | null }) {
   const map = useMap();
+  const hasInitialized = useRef(false);
 
   useEffect(() => {
-    if (position) {
-      // Always center on user's current position when it's available
-      map.setView([position.coords.latitude, position.coords.longitude], 16, {
-        animate: true,
-        duration: 1
-      });
-      
-      // If we have a GPS track, also fit bounds to include both track and current position
-      if (gpsTrack.length > 0) {
+    // Only auto-center on first load or when starting a new workout
+    if (!hasInitialized.current) {
+      if (position) {
+        // Initial centering on user's current position
+        map.setView([position.coords.latitude, position.coords.longitude], 16, {
+          animate: true,
+          duration: 1
+        });
+        
+        // If we have a GPS track, fit bounds to include both track and current position
+        if (gpsTrack.length > 0) {
+          const bounds = L.latLngBounds(gpsTrack.map(point => [point.lat, point.lng]));
+          bounds.extend([position.coords.latitude, position.coords.longitude]);
+          map.fitBounds(bounds, { padding: [20, 20], animate: true, duration: 1 });
+        }
+      } else if (gpsTrack.length > 0) {
+        // Fallback to GPS track bounds if no current position
         const bounds = L.latLngBounds(gpsTrack.map(point => [point.lat, point.lng]));
-        bounds.extend([position.coords.latitude, position.coords.longitude]);
         map.fitBounds(bounds, { padding: [20, 20], animate: true, duration: 1 });
       }
-    } else if (gpsTrack.length > 0) {
-      // Fallback to GPS track bounds if no current position
-      const bounds = L.latLngBounds(gpsTrack.map(point => [point.lat, point.lng]));
-      map.fitBounds(bounds, { padding: [20, 20], animate: true, duration: 1 });
+      hasInitialized.current = true;
     }
   }, [gpsTrack, position, map]);
 
@@ -291,8 +296,9 @@ export default function MapComponent({
             <Polyline
               positions={gpsTrack.map(point => [point.lat, point.lng])}
               color="#10b981"
-              weight={4}
-              opacity={0.8}
+              weight={6}
+              opacity={0.9}
+              smoothFactor={1}
             />
           )}
 
@@ -342,7 +348,23 @@ export default function MapComponent({
         {/* Track Info - Keep inside map */}
         {gpsTrack.length > 0 && (
           <div className="absolute top-4 left-4 bg-black/50 backdrop-blur-sm text-white px-3 py-2 rounded-2xl text-sm">
-            Track: {gpsTrack.length} points
+            <div className="flex items-center gap-2">
+              <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></div>
+              Track: {gpsTrack.length} points
+            </div>
+          </div>
+        )}
+        
+        {/* GPS Active Indicator */}
+        {position && (
+          <div className="absolute bottom-4 left-4 bg-green-600 text-white px-3 py-2 rounded-2xl text-sm font-medium">
+            <div className="flex items-center gap-2">
+              <div className="w-2 h-2 bg-white rounded-full animate-pulse"></div>
+              GPS Active
+            </div>
+            <div className="text-xs text-green-100 mt-1">
+              ±{Math.round(position.coords.accuracy)}m accuracy
+            </div>
           </div>
         )}
       </div>
