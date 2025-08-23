@@ -13,12 +13,64 @@ L.Icon.Default.mergeOptions({
 });
 
 // Custom marker icons
-const currentPositionIcon = new L.Icon({
-  iconUrl: 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMTIiIGZpbGw9IiNlZjQ0NDQiLz4KPHN2ZyB3aWR0aD0iMzYiIGhlaWdodD0iMzYiIHZpZXdCb3g9Ii0xMiAtMTIgMzYgMzYiIGZpbGw9Im5vbmUiPgo8Y2lyY2xlIGN4PSIxOCIgY3k9IjE4IiByPSIxOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZWY0NDQ0IiBzdHJva2Utd2lkdGg9IjIiIG9wYWNpdHk9IjAuMyIvPgo8L3N2Zz4K',
-  iconSize: [36, 36],
-  iconAnchor: [18, 18],
-  popupAnchor: [0, -18],
-});
+// Fallback current position icon using a simple SVG
+const createCurrentPositionIcon = () => {
+  try {
+    // Try to create the icon with the base64 URL
+    const icon = new L.Icon({
+      iconUrl: 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzYiIGhlaWdodD0iMzYiIHZpZXdCb3g9IjAgMCAzNiAzNiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPGNpcmNsZSBjeD0iMTgiIGN5PSIxOCIgcj0iMTIiIGZpbGw9IiNlZjQ0NDQiLz4KPGNpcmNsZSBjeD0iMTgiIGN5PSIxOCIgcj0iMTgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2VmNDQ0NCIgc3Ryb2tlLXdpZHRoPSIyIiBvcGFjaXR5PSIwLjMiLz4KPC9zdmc+',
+      iconSize: [36, 36],
+      iconAnchor: [18, 18],
+      popupAnchor: [0, -18],
+    });
+    console.log('Current position icon created successfully with base64 SVG');
+    return icon;
+  } catch (error) {
+    console.warn('Failed to create base64 SVG icon, falling back to div icon:', error);
+    // Fallback to a simple div icon if base64 fails
+    const fallbackIcon = L.divIcon({
+      className: 'current-position-marker',
+      html: '<div style="width: 24px; height: 24px; background-color: #ef4444; border: 3px solid #ef4444; border-radius: 50%; box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.3);"></div>',
+      iconSize: [24, 24],
+      iconAnchor: [12, 12],
+    });
+    console.log('Fallback div icon created successfully');
+    return fallbackIcon;
+  }
+};
+
+// Alternative: Use a simple colored circle as fallback
+const createSimpleCurrentPositionIcon = () => {
+  return L.divIcon({
+    className: 'simple-current-position-marker',
+    html: `
+      <div style="
+        width: 20px; 
+        height: 20px; 
+        background-color: #ef4444; 
+        border: 2px solid white; 
+        border-radius: 50%; 
+        box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+        position: relative;
+      ">
+        <div style="
+          position: absolute;
+          top: -2px;
+          left: -2px;
+          width: 24px;
+          height: 24px;
+          border: 2px solid #ef4444;
+          border-radius: 50%;
+          opacity: 0.3;
+        "></div>
+      </div>
+    `,
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
+  });
+};
+
+const currentPositionIcon = createCurrentPositionIcon();
 
 const startPositionIcon = new L.Icon({
   iconUrl: 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTEyIDJDNi40OCAyIDIgNi40OCAyIDEyQzIgMTcuNTIgNi40OCAyMiAxMiAyMkMxNy41MiAyMiAyMiAxNy41MiAyMiAxMkMyMiA2LjQ4IDE3LjUyIDIgMTIgMloiIGZpbGw9IiMxMGJ5ODEiLz4KPHBhdGggZD0iTTEyIDZDNi40OCA2IDIgMTAuNDggMiAxNkMyIDE4LjQ4IDMuNTIgMjAgNiAyMEgxOEMyMC40OCAyMCAyMiAxOC40OCAyMiAxNkMyMiAxMC40OCAxNy41MiA2IDEyIDZaIiBmaWxsPSJ3aGl0ZSIvPgo8L3N2Zz4K',
@@ -204,6 +256,29 @@ export default function MapComponent({
   const defaultCenter = [40.7128, -74.0060]; // New York City as fallback
   const [panelLocked, setPanelLocked] = useState(false);
 
+  // Debug logging for position changes
+  useEffect(() => {
+    if (position) {
+      console.log('Position updated:', {
+        lat: position.coords.latitude,
+        lng: position.coords.longitude,
+        accuracy: position.coords.accuracy,
+        timestamp: new Date(position.timestamp).toISOString()
+      });
+      
+      // Validate position coordinates
+      if (isNaN(position.coords.latitude) || isNaN(position.coords.longitude)) {
+        console.error('Invalid position coordinates:', position.coords);
+      } else {
+        console.log('Position coordinates are valid');
+      }
+      
+      console.log('Current position icon:', currentPositionIcon);
+    } else {
+      console.log('No position data available');
+    }
+  }, [position]);
+
   const getMapCenter = () => {
     // Always prioritize user's current position if available
     if (position) {
@@ -318,8 +393,24 @@ export default function MapComponent({
             </Marker>
           )}
 
-          {position && (
-            <Marker position={[position.coords.latitude, position.coords.longitude]} icon={currentPositionIcon}>
+          {position && 
+           !isNaN(position.coords.latitude) && 
+           !isNaN(position.coords.longitude) && 
+           position.coords.latitude !== 0 && 
+           position.coords.longitude !== 0 && (
+            <Marker 
+              position={[position.coords.latitude, position.coords.longitude]} 
+              icon={createSimpleCurrentPositionIcon()}
+              key={`current-${position.coords.latitude}-${position.coords.longitude}`}
+              eventHandlers={{
+                add: (e) => {
+                  console.log('Current position marker added to map:', e);
+                },
+                error: (e) => {
+                  console.error('Error with current position marker:', e);
+                }
+              }}
+            >
               <Popup>
                 <div className="text-center">
                   <div className="font-bold text-red-600">Current Position</div>
@@ -359,7 +450,11 @@ export default function MapComponent({
         )}
         
         {/* GPS Active Indicator */}
-        {position && (
+        {position && 
+         !isNaN(position.coords.latitude) && 
+         !isNaN(position.coords.longitude) && 
+         position.coords.latitude !== 0 && 
+         position.coords.longitude !== 0 ? (
           <div className="absolute bottom-4 left-4 bg-green-600 text-white px-3 py-2 rounded-2xl text-sm font-medium">
             <div className="flex items-center gap-2">
               <div className="w-2 h-2 bg-white rounded-full animate-pulse"></div>
@@ -369,7 +464,17 @@ export default function MapComponent({
               ±{Math.round(position.coords.accuracy)}m accuracy
             </div>
           </div>
-        )}
+        ) : position ? (
+          <div className="absolute bottom-4 left-4 bg-amber-500 text-white px-3 py-2 rounded-2xl text-sm font-medium">
+            <div className="flex items-center gap-2">
+              <div className="w-2 h-2 bg-white rounded-full animate-pulse"></div>
+              GPS Data Invalid
+            </div>
+            <div className="text-xs text-amber-100 mt-1">
+              Waiting for valid coordinates
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {/* Control Panel - Moved to bottom outside map */}

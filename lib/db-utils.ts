@@ -12,6 +12,8 @@ interface UserData {
   goals?: string[];
   units?: string;
   paces?: Record<string, number>;
+  soundEnabled?: boolean;
+  soundVolume?: number;
 }
 
 // Define proper types for Google profile
@@ -101,6 +103,9 @@ export async function findOrCreateGoogleUser(googleProfile: GoogleProfile) {
         half: 255, // 4:15/km
         jogging: 260, // 4:20/km
       },
+      // Default sound settings
+      soundEnabled: true,
+      soundVolume: 50,
     });
     await user.save();
   } else {
@@ -144,11 +149,16 @@ export async function findUserById(id: string) {
 
 export async function updateUserSettings(userId: string, updateData: Partial<UserData>) {
   await connectDB();
-  return await User.findByIdAndUpdate(
+  console.log('updateUserSettings called with:', { userId, updateData });
+  
+  const result = await User.findByIdAndUpdate(
     userId, 
     updateData, 
     { new: true, runValidators: true }
   );
+  
+  console.log('updateUserSettings result:', result);
+  return result;
 }
 
 // Exercise operations

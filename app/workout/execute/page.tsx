@@ -227,6 +227,16 @@ export default function WorkoutExecutePage() {
   const [lastSecondDistance, setLastSecondDistance] = useState<number>(0);
   const [lastSecondTime, setLastSecondTime] = useState<number>(0);
   
+  // Live pace tracking with 10-second intervals
+  const [livePaceDistance, setLivePaceDistance] = useState<number>(0);
+  const [livePaceStartTime, setLivePaceStartTime] = useState<number | null>(null);
+  const [livePaceStartDistance, setLivePaceStartDistance] = useState<number>(0);
+  
+  // Step pace tracking with 10-second intervals
+  const [stepPaceDistance, setStepPaceDistance] = useState<number>(0);
+  const [stepPaceStartTime, setStepPaceStartTime] = useState<number | null>(null);
+  const [stepPaceStartDistance, setStepPaceStartDistance] = useState<number>(0);
+  
   // GPS tracking for map
   const [gpsTrack, setGpsTrack] = useState<Array<{lat: number, lng: number, timestamp: number}>>([]);
   
@@ -359,6 +369,16 @@ export default function WorkoutExecutePage() {
     setCurrentStepTime(0);
     setTotalStepTime(0);
     setPausedStepTime(0);
+    
+    // Reset live pace tracking
+    setLivePaceStartTime(null);
+    setLivePaceStartDistance(0);
+    setLivePaceDistance(0);
+    
+    // Reset step pace tracking
+    setStepPaceStartTime(null);
+    setStepPaceStartDistance(0);
+    setStepPaceDistance(0);
   }, [steps.length]);
 
 
@@ -366,8 +386,19 @@ export default function WorkoutExecutePage() {
   // Handle step changes for pace tracking and announcements
   useEffect(() => {
     if (running && !paused && steps.length > 0) {
-      setStepStartTime(Date.now());
+      const stepChangeTime = Date.now();
+      setStepStartTime(stepChangeTime);
       setStepStartDistance(totalDistance);
+      
+      // Reset live pace tracking for new step
+      setLivePaceStartTime(stepChangeTime);
+      setLivePaceStartDistance(totalDistance);
+      setLivePaceDistance(0);
+      
+      // Reset step pace tracking for new step
+      setStepPaceStartTime(stepChangeTime);
+      setStepPaceStartDistance(0);
+      setStepPaceDistance(0);
       
       // Announce the new step only when it actually starts
       const current = steps[stepIndex];
@@ -405,14 +436,34 @@ export default function WorkoutExecutePage() {
       if (km > 0 && km < 0.2) { // Filter out unrealistic jumps
         setCurrentStepDistance((x) => x + km);
         
-        // Update live pace tracking
+        // Update live pace tracking with 10-second intervals
         const now = Date.now();
+        
+        // Initialize live pace tracking if not started
+        if (livePaceStartTime === null) {
+          setLivePaceStartTime(now);
+          setLivePaceStartDistance(totalDistance);
+        }
+        
+        // Update live pace distance
+        setLivePaceDistance(totalDistance - livePaceStartDistance);
+        
+        // Update step pace tracking with 10-second intervals
+        if (stepPaceStartTime === null) {
+          setStepPaceStartTime(now);
+          setStepPaceStartDistance(stepDistance);
+        }
+        
+        // Update step pace distance (distance covered in current step during this interval)
+        setStepPaceDistance(stepDistance - stepPaceStartDistance);
+        
+        // Update legacy pace tracking (keeping for backward compatibility)
         setLastSecondDistance(totalDistance);
         setLastSecondTime(now);
       }
     }
     lastPosRef.current = position;
-  }, [position, gpsMode, running, paused, totalDistance]);
+  }, [position, gpsMode, running, paused, totalDistance, livePaceStartTime, livePaceStartDistance, stepDistance, stepPaceStartTime, stepPaceStartDistance]);
 
   const advanceStep = useCallback(() => {
     setStepIndex((idx) => {
@@ -439,29 +490,50 @@ export default function WorkoutExecutePage() {
       }
       
       setCurrentStepDistance(0);
-      setStepStartTime(Date.now());
+      const advanceTime = Date.now();
+      setStepStartTime(advanceTime);
       setStepStartDistance(totalDistance);
       
       // Reset current step time for new step
       setCurrentStepTime(0);
       setPausedStepTime(0);
       
+      // Reset live pace tracking for new step
+      setLivePaceStartTime(advanceTime);
+      setLivePaceStartDistance(totalDistance);
+      setLivePaceDistance(0);
+      
+      // Reset step pace tracking for new step
+      setStepPaceStartTime(advanceTime);
+      setStepPaceStartDistance(0);
+      setStepPaceDistance(0);
+      
       return next;
     });
   }, [steps.length, totalDistance, steps, currentStepTime, currentStepDistance]);
 
-  // Calculate live pace (distance/time in last second)
+  // Calculate live pace using 10-second intervals
   const livePace = useMemo(() => {
-    if (!running || paused || !gpsMode) return null;
+    if (!running || paused || !gpsMode || !livePaceStartTime) return null;
+    
     const now = Date.now();
-    const timeDiff = (now - lastSecondTime) / 1000; // seconds
-    if (timeDiff < 0.5 || timeDiff > 2) return null; // Only show if we have recent data
+    const timeDiff = (now - livePaceStartTime) / 1000; // seconds
     
-    const distanceDiff = totalDistance - lastSecondDistance;
-    if (distanceDiff <= 0) return null;
+    // Only calculate pace if we have at least 5 seconds of data and not more than 15 seconds
+    if (timeDiff < 5 || timeDiff > 15) return null;
     
-    return distanceDiff / timeDiff; // km/s
-  }, [running, paused, gpsMode, totalDistance, lastSecondDistance, lastSecondTime]);
+    // Use the accumulated distance over the interval
+    if (livePaceDistance <= 0) return null;
+    
+    // Debug logging
+    console.log('Live pace calculation:', {
+      timeDiff: timeDiff.toFixed(1),
+      livePaceDistance: (livePaceDistance * 1000).toFixed(1) + 'm',
+      pace: (livePaceDistance / timeDiff * 3600).toFixed(1) + ' km/h'
+    });
+    
+    return livePaceDistance / timeDiff; // km/s
+  }, [running, paused, gpsMode, livePaceStartTime, livePaceDistance]);
 
   // Calculate total workout elapsed time using refactored system
   // Total time = total calculated step times + current step time
@@ -477,12 +549,28 @@ export default function WorkoutExecutePage() {
     return currentStepTime;
   }, [running, currentStepTime]);
 
-  // Calculate current step pace (distance/time in current step)
+  // Calculate current step pace using 10-second intervals
   const currentStepPace = useMemo(() => {
-    if (!running || paused) return null;
-    if (stepElapsedTime <= 0 || stepDistance <= 0) return null;
-    return stepDistance / stepElapsedTime; // km/s
-  }, [stepDistance, stepElapsedTime, running, paused]);
+    if (!running || paused || !stepPaceStartTime) return null;
+    
+    const now = Date.now();
+    const timeDiff = (now - stepPaceStartTime) / 1000; // seconds
+    
+    // Only calculate pace if we have at least 5 seconds of data and not more than 15 seconds
+    if (timeDiff < 5 || timeDiff > 15) return null;
+    
+    // Use the accumulated distance over the interval
+    if (stepPaceDistance <= 0) return null;
+    
+    // Debug logging
+    console.log('Step pace calculation:', {
+      timeDiff: timeDiff.toFixed(1),
+      stepPaceDistance: (stepPaceDistance * 1000).toFixed(1) + 'm',
+      pace: (stepPaceDistance / timeDiff * 3600).toFixed(1) + ' km/h'
+    });
+    
+    return stepPaceDistance / timeDiff; // km/s
+  }, [running, paused, stepPaceStartTime, stepPaceDistance]);
 
   // Timer loop for time-based countdown using refactored time system
   const timerRef = useRef<number | null>(null);
@@ -569,6 +657,36 @@ export default function WorkoutExecutePage() {
     return () => clearInterval(interval);
   }, [running, paused]);
 
+  // Reset live pace tracking every 10 seconds for consistent intervals
+  useEffect(() => {
+    if (!running || paused || !gpsMode) return;
+    
+    const interval = setInterval(() => {
+      const now = Date.now();
+      console.log('Resetting live pace tracking - 10 second interval');
+      setLivePaceStartTime(now);
+      setLivePaceStartDistance(totalDistance);
+      setLivePaceDistance(0);
+    }, 10000); // 10 seconds
+    
+    return () => clearInterval(interval);
+  }, [running, paused, gpsMode, totalDistance]);
+
+  // Reset step pace tracking every 10 seconds for consistent intervals
+  useEffect(() => {
+    if (!running || paused || !gpsMode) return;
+    
+    const interval = setInterval(() => {
+      const now = Date.now();
+      console.log('Resetting step pace tracking - 10 second interval');
+      setStepPaceStartTime(now);
+      setStepPaceStartDistance(stepDistance);
+      setStepPaceDistance(0);
+    }, 10000); // 10 seconds
+    
+    return () => clearInterval(interval);
+  }, [running, paused, gpsMode, stepDistance]);
+
   // Handle pause/resume time accumulation
   // On pause: store current step time in pausedStepTime
   // On resume: currentStepTime continues from where it left off
@@ -616,6 +734,16 @@ export default function WorkoutExecutePage() {
     setStepStartDistance(0);
     setLastSecondDistance(0);
     setLastSecondTime(now);
+    
+    // Initialize live pace tracking
+    setLivePaceStartTime(now);
+    setLivePaceStartDistance(0);
+    setLivePaceDistance(0);
+    
+    // Initialize step pace tracking
+    setStepPaceStartTime(now);
+    setStepPaceStartDistance(0);
+    setStepPaceDistance(0);
     
     // Set initial remaining time for the first step to trigger timer immediately
     const firstStep = steps[0];
@@ -672,6 +800,11 @@ export default function WorkoutExecutePage() {
       timerRef.current = null;
     }
 
+    // Pause live pace tracking
+    setLivePaceStartTime(null);
+    
+    // Pause step pace tracking
+    setStepPaceStartTime(null);
     
     // Announce pause
     speak("Workout paused");
@@ -698,6 +831,17 @@ export default function WorkoutExecutePage() {
     setPausedStepTime(0);
     setPausedStepDistance(0);
     
+    // Resume live pace tracking
+    const resumeTime = Date.now();
+    setLivePaceStartTime(resumeTime);
+    setLivePaceStartDistance(totalDistance);
+    setLivePaceDistance(0);
+    
+    // Resume step pace tracking
+    setStepPaceStartTime(resumeTime);
+    setStepPaceStartDistance(stepDistance);
+    setStepPaceDistance(0);
+    
     // Announce resume
     speak("Workout resumed");
     
@@ -707,7 +851,7 @@ export default function WorkoutExecutePage() {
       icon: '/icon-192.png',
       tag: 'workout-resume'
     });
-  }, [name]);
+  }, [name, totalDistance]);
 
   const restartCurrentStep = useCallback(() => {
     // Update total step time with current step time before resetting
@@ -721,9 +865,11 @@ export default function WorkoutExecutePage() {
     // Reset current step progress
     setCurrentStepDistance(0);
     
+    // Get current time for resetting
+    const restartTime = Date.now();
+    
     // Reset step timing
-    const now = Date.now();
-    setStepStartTime(now);
+    setStepStartTime(restartTime);
     setStepStartDistance(totalDistance);
     
     // Clear any existing timer
@@ -748,6 +894,16 @@ export default function WorkoutExecutePage() {
     // Reset current step distance and clear pause state
     setPausedStepDistance(0);
     
+    // Reset live pace tracking
+    setLivePaceStartTime(restartTime);
+    setLivePaceStartDistance(totalDistance);
+    setLivePaceDistance(0);
+    
+    // Reset step pace tracking
+    setStepPaceStartTime(restartTime);
+    setStepPaceStartDistance(0);
+    setStepPaceDistance(0);
+    
     // Announce step restart
     speak("Step restarted");
     
@@ -765,6 +921,17 @@ export default function WorkoutExecutePage() {
     setWorkoutStartTime(null);
     setCurrentTime(Date.now());
     setGpsTrack([]); // Clear GPS track
+    
+    // Reset live pace tracking
+    setLivePaceStartTime(null);
+    setLivePaceStartDistance(0);
+    setLivePaceDistance(0);
+    
+    // Reset step pace tracking
+    setStepPaceStartTime(null);
+    setStepPaceStartDistance(0);
+    setStepPaceDistance(0);
+    
     if (timerRef.current) window.clearInterval(timerRef.current);
     timerRef.current = null;
 
@@ -923,6 +1090,21 @@ export default function WorkoutExecutePage() {
                         setCurrentStepDistance(0);
                         setPausedStepDistance(0);
                       }
+                      // Reset live pace tracking for new step
+                      if (running) {
+                        const navTime = Date.now();
+                        setLivePaceStartTime(navTime);
+                        setLivePaceStartDistance(totalDistance);
+                        setLivePaceDistance(0);
+                      }
+                      
+                      // Reset step pace tracking for new step
+                      if (running) {
+                        const navTime = Date.now();
+                        setStepPaceStartTime(navTime);
+                        setStepPaceStartDistance(0);
+                        setStepPaceDistance(0);
+                      }
                       setStepIndex((i) => clamp(i - 1, 0, totalSteps - 1));
                     }}
                     onNextStep={() => {
@@ -939,6 +1121,21 @@ export default function WorkoutExecutePage() {
                         setTotalStepDistance(prev => prev + currentStepDistance);
                         setCurrentStepDistance(0);
                         setPausedStepDistance(0);
+                      }
+                      // Reset live pace tracking for new step
+                      if (running) {
+                        const navTime = Date.now();
+                        setLivePaceStartTime(navTime);
+                        setLivePaceStartDistance(totalDistance);
+                        setLivePaceDistance(0);
+                      }
+                      
+                      // Reset step pace tracking for new step
+                      if (running) {
+                        const navTime = Date.now();
+                        setStepPaceStartTime(navTime);
+                        setStepPaceStartDistance(0);
+                        setStepPaceDistance(0);
                       }
                       setStepIndex((i) => clamp(i + 1, 0, totalSteps - 1));
                     }}
@@ -1045,6 +1242,27 @@ export default function WorkoutExecutePage() {
                                setCurrentStepTime(0);
                                setPausedStepTime(0);
                              }
+                             // Update total step distance with current step distance before navigating
+                             if (running) {
+                               setTotalStepDistance(prev => prev + currentStepDistance);
+                               setCurrentStepDistance(0);
+                               setPausedStepDistance(0);
+                             }
+                             // Reset live pace tracking for new step
+                             if (running) {
+                               const navTime = Date.now();
+                               setLivePaceStartTime(navTime);
+                               setLivePaceStartDistance(totalDistance);
+                               setLivePaceDistance(0);
+                             }
+                             
+                             // Reset step pace tracking for new step
+                             if (running) {
+                               const navTime = Date.now();
+                               setStepPaceStartTime(navTime);
+                               setStepPaceStartDistance(0);
+                               setStepPaceDistance(0);
+                             }
                              setStepIndex((i) => clamp(i - 1, 0, totalSteps - 1));
                            }}
                            className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm disabled:opacity-50 disabled:cursor-not-allowed"
@@ -1088,6 +1306,28 @@ export default function WorkoutExecutePage() {
                                setTotalStepTime(prev => prev + currentStepTime);
                                setCurrentStepTime(0);
                                setPausedStepTime(0);
+                             }
+                             // Update total step distance with current step distance before navigating
+                             // This ensures distance tracking consistency when manually changing steps
+                             if (running) {
+                               setTotalStepDistance(prev => prev + currentStepDistance);
+                               setCurrentStepDistance(0);
+                               setPausedStepDistance(0);
+                             }
+                             // Reset live pace tracking for new step
+                             if (running) {
+                               const navTime = Date.now();
+                               setLivePaceStartTime(navTime);
+                               setLivePaceStartDistance(totalDistance);
+                               setLivePaceDistance(0);
+                             }
+                             
+                             // Reset step pace tracking for new step
+                             if (running) {
+                               const navTime = Date.now();
+                               setStepPaceStartTime(navTime);
+                               setStepPaceStartDistance(0);
+                               setStepPaceDistance(0);
                              }
                              setStepIndex((i) => clamp(i + 1, 0, totalSteps - 1));
                            }}

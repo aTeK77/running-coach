@@ -24,6 +24,9 @@ export interface IUser extends Document {
     half: number;
     jogging: number;
   };
+  // Sound settings
+  soundEnabled?: boolean;
+  soundVolume?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -118,6 +121,17 @@ const UserSchema: Schema = new Schema({
       type: Number,
       default: 260, // 4:20/km
     },
+  },
+  // Sound settings
+  soundEnabled: {
+    type: Boolean,
+    default: true,
+  },
+  soundVolume: {
+    type: Number,
+    min: 0,
+    max: 100,
+    default: 50,
   },
 }, {
   timestamps: true,

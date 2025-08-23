@@ -59,6 +59,10 @@ export default function SettingsPage() {
   const [raceHalf, setRaceHalf] = useState("1:30:00");
   const [raceMarathon, setRaceMarathon] = useState("3:00:00");
 
+  // Sound settings
+  const [soundEnabled, setSoundEnabled] = useState<boolean | null>(null);
+  const [soundVolume, setSoundVolume] = useState<number | null>(null);
+
   // Loading and saving states
   const [isSaving, setIsSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState("");
@@ -77,6 +81,8 @@ export default function SettingsPage() {
         const data = await response.json();
         if (data.success && data.data) {
           const user = data.data;
+          console.log('Loaded user data:', user);
+          console.log('Sound settings from DB:', { soundEnabled: user.soundEnabled, soundVolume: user.soundVolume });
           if (user.units) setUnits(user.units);
           if (user.paces) {
             setPaces(user.paces);
@@ -88,6 +94,20 @@ export default function SettingsPage() {
               }
             });
             setPaceInputs(newInputs);
+          }
+          if (user.soundEnabled !== undefined) {
+            console.log('Setting soundEnabled to:', user.soundEnabled);
+            setSoundEnabled(user.soundEnabled);
+          } else {
+            console.log('No soundEnabled in DB, setting default: true');
+            setSoundEnabled(true);
+          }
+          if (user.soundVolume !== undefined) {
+            console.log('Setting soundVolume to:', user.soundVolume);
+            setSoundVolume(user.soundVolume);
+          } else {
+            console.log('No soundVolume in DB, setting default: 50');
+            setSoundVolume(50);
           }
         }
       }
@@ -106,12 +126,15 @@ export default function SettingsPage() {
       setIsSaving(true);
       setSaveMessage("");
       
+      const saveData = { units, paces, soundEnabled, soundVolume };
+      console.log('Saving user settings:', saveData);
+      
       const response = await fetch('/api/users/me', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ units, paces }),
+        body: JSON.stringify(saveData),
       });
 
       if (response.ok) {
@@ -489,6 +512,124 @@ export default function SettingsPage() {
               <option value="km">Kilometers</option>
               <option value="mi">Miles</option>
             </select>
+          </div>
+        </section>
+
+        {/* Sound Settings */}
+        <section className="bg-white rounded-3xl p-6 shadow-lg shadow-orange-100/50">
+          <div className="flex items-center justify-between mb-5">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-orange-100 flex items-center justify-center">
+                <svg className="w-5 h-5 text-orange-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                </svg>
+              </div>
+              <h2 className="text-xl font-semibold text-gray-900">Sound Settings</h2>
+            </div>
+            
+            {session?.user?.id && (
+              <button
+                onClick={saveUserSettings}
+                disabled={isSaving}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-600 text-white hover:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed transition-all text-sm"
+              >
+                {isSaving ? (
+                  <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                ) : (
+                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                  </svg>
+                )}
+                {isSaving ? 'Saving...' : 'Save'}
+              </button>
+            )}
+          </div>
+          
+          {saveMessage && (
+            <div className={`mb-4 p-3 rounded-2xl text-sm ${
+              saveMessage.includes('successfully') 
+                ? 'bg-green-50 text-green-700' 
+                : 'bg-red-50 text-red-700'
+            }`}>
+              {saveMessage}
+            </div>
+          )}
+          
+          <div className="space-y-4">
+            {/* Loading State */}
+            {soundEnabled === null && (
+              <div className="flex items-center justify-center py-4">
+                <div className="w-5 h-5 border-2 border-orange-300 border-t-orange-600 rounded-full animate-spin"></div>
+                <span className="ml-2 text-sm text-gray-500">Loading sound settings...</span>
+              </div>
+            )}
+            
+            {/* Sound Enable/Disable Toggle */}
+            <div className="flex items-center justify-between p-4 bg-gray-50 rounded-2xl hover:bg-gray-100 transition-colors">
+              <div className="flex items-center gap-3">
+                <div className={`w-3 h-3 rounded-full ${soundEnabled === null ? 'bg-gray-300' : soundEnabled ? 'bg-green-500' : 'bg-gray-400'}`}></div>
+                <span className="font-medium text-gray-900">Sound Notifications</span>
+              </div>
+              <button
+                onClick={() => setSoundEnabled(!soundEnabled)}
+                disabled={soundEnabled === null}
+                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                  soundEnabled === null ? 'bg-gray-200 cursor-not-allowed' :
+                  soundEnabled ? 'bg-orange-600' : 'bg-gray-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                    soundEnabled === null ? 'translate-x-1' :
+                    soundEnabled ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Volume Control */}
+            <div className="p-4 bg-gray-50 rounded-2xl">
+              <div className="flex items-center justify-between mb-3">
+                <span className="font-medium text-gray-900">Volume</span>
+                <span className="text-sm text-gray-600">
+                  {soundVolume === null ? '...' : `${soundVolume}%`}
+                </span>
+              </div>
+              <div className="relative">
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={soundVolume || 50}
+                  onChange={(e) => setSoundVolume(Number(e.target.value))}
+                  disabled={!soundEnabled || soundEnabled === null}
+                  className={`w-full h-2 rounded-lg appearance-none cursor-pointer ${
+                    soundEnabled === null || !soundEnabled
+                      ? 'bg-gray-200 cursor-not-allowed' 
+                      : 'bg-orange-200 slider-orange' 
+                  }`}
+                  style={{
+                    background: soundEnabled && soundEnabled !== null
+                      ? `linear-gradient(to right, #ea580c 0%, #ea580c ${soundVolume || 50}%, #fed7aa ${soundVolume || 50}%, #fed7aa 100%)`
+                      : undefined
+                  }}
+                />
+                <div className="flex justify-between text-xs text-gray-500 mt-1">
+                  <span>0%</span>
+                  <span>100%</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Sound Preview */}
+            {soundEnabled && soundVolume !== null && (
+              <div className="flex items-center gap-2 p-3 bg-orange-50 rounded-2xl text-orange-700 text-sm">
+                <svg className="w-5 h-5 text-orange-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <span>Sound notifications will play at {soundVolume}% volume during workouts.</span>
+              </div>
+            )}
           </div>
         </section>
 
