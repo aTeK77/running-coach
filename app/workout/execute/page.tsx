@@ -841,11 +841,9 @@ export default function WorkoutExecutePage() {
                     stepElapsedTime={stepElapsedTime}
                     running={running}
                     paused={paused}
-                    gpsMode={gpsMode}
                     geoSupported={geoSupported}
                     geoError={geoError}
                     units={units}
-                    paces={paces}
                     onStartWorkout={startWorkout}
                     onPauseWorkout={pauseWorkout}
                     onResumeWorkout={resumeWorkout}
@@ -871,7 +869,6 @@ export default function WorkoutExecutePage() {
                       }
                       setStepIndex((i) => clamp(i + 1, 0, totalSteps - 1));
                     }}
-                    onRestartCurrentStep={restartCurrentStep}
                   />
                ) : (
                  /* Classic Display */

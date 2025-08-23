@@ -1,11 +1,11 @@
 'use client'
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { MapContainer, TileLayer, Marker, Polyline, useMap, Popup } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
 
 // Fix for default markers in Leaflet
-delete (L.Icon.Default.prototype as any)._getIconUrl;
+delete (L.Icon.Default.prototype as unknown as Record<string, unknown>)._getIconUrl;
 L.Icon.Default.mergeOptions({
   iconRetinaUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon-2x.png',
   iconUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon.png',
@@ -40,11 +40,9 @@ interface MapComponentProps {
   stepElapsedTime: number;
   running: boolean;
   paused: boolean;
-  gpsMode: boolean;
   geoSupported: boolean;
   geoError: string | null;
   units: string;
-  paces: any;
   onStartWorkout: () => void;
   onPauseWorkout: () => void;
   onResumeWorkout: () => void;
@@ -52,7 +50,6 @@ interface MapComponentProps {
   onStopWorkout: () => void;
   onPreviousStep: () => void;
   onNextStep: () => void;
-  onRestartCurrentStep: () => void;
 }
 
 // Map updater component
@@ -125,8 +122,7 @@ export default function MapComponent({
   onRestartStep,
   onStopWorkout,
   onPreviousStep,
-  onNextStep,
-  onRestartCurrentStep
+  onNextStep
 }: MapComponentProps) {
   const defaultCenter = [40.7128, -74.0060];
 
