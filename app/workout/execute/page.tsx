@@ -196,6 +196,11 @@ export default function WorkoutExecutePage() {
   const [currentTime, setCurrentTime] = useState(Date.now());
   const lastPosRef = useRef<GeolocationPosition | null>(null);
   
+  // Refactored time tracking - single source of truth
+  const [currentStepTime, setCurrentStepTime] = useState<number>(0); // Current step elapsed time in seconds
+  const [totalStepTime, setTotalStepTime] = useState<number>(0); // Total accumulated step times
+  const [pausedStepTime, setPausedStepTime] = useState<number>(0); // Accumulated time when paused
+  
   // Pace tracking state
   const [stepStartTime, setStepStartTime] = useState<number | null>(null);
   const [_stepStartDistance, setStepStartDistance] = useState<number>(0);
@@ -205,14 +210,6 @@ export default function WorkoutExecutePage() {
   // GPS tracking for map
   const [gpsTrack, setGpsTrack] = useState<Array<{lat: number, lng: number, timestamp: number}>>([]);
   
-  // Pause state tracking
-  const [pauseStartTime, setPauseStartTime] = useState<number | null>(null);
-  const [pauseStartRemainingSec, setPauseStartRemainingSec] = useState<number | null>(null);
-  const [_pauseStartStepCoveredKm, setPauseStartStepCoveredKm] = useState<number>(0);
-  const [_pauseStartStepStartTime, setPauseStartStepStartTime] = useState<number | null>(null);
-  const [_pauseStartTimerStart, setPauseStartTimerStart] = useState<number | null>(null);
-
-
   // Background workout state
   const [backgroundSupported, setBackgroundSupported] = useState(false);
   const [isAppInBackground, setIsAppInBackground] = useState(false);
@@ -309,9 +306,6 @@ export default function WorkoutExecutePage() {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    if (startTimeRef.current) {
-      startTimeRef.current = null;
-    }
     
     setStepIndex(0);
     setRemainingSec(null);
@@ -322,14 +316,14 @@ export default function WorkoutExecutePage() {
     setLastSecondDistance(0);
     setLastSecondTime(0);
     setPaused(false);
-    setPauseStartTime(null);
-    setPauseStartRemainingSec(null);
-    setPauseStartStepCoveredKm(0);
-    setPauseStartStepStartTime(null);
-    setPauseStartTimerStart(null);
     setWorkoutStartTime(null);
     setCurrentTime(Date.now());
     setGpsTrack([]); // Reset GPS track
+    
+    // Reset refactored time tracking
+    setCurrentStepTime(0);
+    setTotalStepTime(0);
+    setPausedStepTime(0);
   }, [steps.length]);
 
   // Handle step changes for pace tracking and announcements
@@ -384,6 +378,10 @@ export default function WorkoutExecutePage() {
         return idx;
       }
       
+      // Update total step time with current step time before advancing
+      // This ensures time tracking consistency when automatically advancing steps
+      setTotalStepTime(prev => prev + currentStepTime);
+      
       // Announce step completion and next step
       const currentStep = steps[idx];
       const nextStep = steps[next];
@@ -394,9 +392,14 @@ export default function WorkoutExecutePage() {
       setStepCoveredKm(0);
       setStepStartTime(Date.now());
       setStepStartDistance(coveredKm);
+      
+      // Reset current step time for new step
+      setCurrentStepTime(0);
+      setPausedStepTime(0);
+      
       return next;
     });
-  }, [steps.length, coveredKm, steps]);
+  }, [steps.length, coveredKm, steps, currentStepTime]);
 
   // Calculate current step pace (distance/time in current step)
   const currentStepPace = useMemo(() => {
@@ -420,39 +423,22 @@ export default function WorkoutExecutePage() {
     return distanceDiff / timeDiff; // km/s
   }, [stepCoveredKm, running, paused, gpsMode, coveredKm, lastSecondDistance, lastSecondTime]);
 
-  // Calculate total workout elapsed time
+  // Calculate total workout elapsed time using refactored system
+  // Total time = total calculated step times + current step time
   const totalElapsedTime = useMemo(() => {
-    if (!workoutStartTime || !running) return 0;
-    
-    // If paused, calculate time up to when it was paused
-    if (paused && pauseStartTime) {
-      const elapsed = pauseStartTime - workoutStartTime;
-      return Math.max(0, Math.floor(elapsed / 1000)); // seconds
-    }
-    
-    // If running, calculate current elapsed time
-    const elapsed = currentTime - workoutStartTime;
-    return Math.max(0, Math.floor(elapsed / 1000)); // seconds
-  }, [workoutStartTime, running, paused, pauseStartTime, currentTime]);
+    if (!running) return 0;
+    return totalStepTime + currentStepTime;
+  }, [running, totalStepTime, currentStepTime]);
 
-  // Calculate current step elapsed time (accounting for pauses)
+  // Calculate current step elapsed time using refactored system
+  // Current step time is the single source of truth for step timing
   const stepElapsedTime = useMemo(() => {
-    if (!stepStartTime || !running) return 0;
-    
-    // If paused, calculate time up to when it was paused
-    if (paused && pauseStartTime) {
-      const elapsed = pauseStartTime - stepStartTime;
-      return Math.max(0, Math.floor(elapsed / 1000)); // seconds
-    }
-    
-    // If running, calculate current elapsed time
-    const elapsed = currentTime - stepStartTime;
-    return Math.max(0, Math.floor(elapsed / 1000)); // seconds
-  }, [stepStartTime, running, paused, pauseStartTime, currentTime]);
+    if (!running) return 0;
+    return currentStepTime;
+  }, [running, currentStepTime]);
 
-  // Timer loop for time-based countdown
+  // Timer loop for time-based countdown using refactored time system
   const timerRef = useRef<number | null>(null);
-  const startTimeRef = useRef<number | null>(null);
   
   useEffect(() => {
     if (!running || paused) return;
@@ -465,9 +451,6 @@ export default function WorkoutExecutePage() {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    if (startTimeRef.current) {
-      startTimeRef.current = null;
-    }
 
     console.log('Starting timer for step:', { 
       stepIndex, 
@@ -478,29 +461,18 @@ export default function WorkoutExecutePage() {
     if (current.mode === "time" || !gpsMode || !current.targetDistanceKm) {
       const dur = current.durationSec || 0;
       
-      // If we have remaining time (from pause/resume), calculate start time
-      // Otherwise start from now with full duration
-      if (remainingSec !== null && remainingSec < dur) {
-        // We're resuming - calculate start time based on elapsed time
-        const elapsedSoFar = dur - remainingSec;
-        startTimeRef.current = Date.now() - (elapsedSoFar * 1000);
-      } else {
-        // Starting fresh - start from now
-        startTimeRef.current = Date.now();
-        setRemainingSec(dur);
-      }
+      // Calculate remaining time based on current step time
+      // Remaining time = total step time - current step time
+      const remain = Math.max(0, dur - currentStepTime);
+      setRemainingSec(remain);
       
       timerRef.current = window.setInterval(() => {
-        if (!startTimeRef.current) return;
-        
-        const elapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
-        const remain = Math.max(0, Math.round(dur - elapsed));
+        const remain = Math.max(0, dur - currentStepTime);
         setRemainingSec(remain);
         
-        if (elapsed >= dur) {
+        if (currentStepTime >= dur) {
           window.clearInterval(timerRef.current!);
           timerRef.current = null;
-          startTimeRef.current = null;
           advanceStep();
         }
       }, 250);
@@ -513,9 +485,8 @@ export default function WorkoutExecutePage() {
         window.clearInterval(timerRef.current);
         timerRef.current = null;
       }
-      startTimeRef.current = null;
     };
-  }, [running, paused, stepIndex, gpsMode, steps.length, remainingSec, advanceStep]);
+  }, [running, paused, stepIndex, gpsMode, steps.length, currentStepTime, advanceStep]);
 
   // Finish distance step when enough distance covered
   useEffect(() => {
@@ -540,6 +511,27 @@ export default function WorkoutExecutePage() {
     return () => clearInterval(interval);
   }, [running, workoutStartTime]);
 
+  // Update current step time every second when workout is running and not paused
+  useEffect(() => {
+    if (!running || paused) return;
+    
+    const interval = setInterval(() => {
+      setCurrentStepTime(prev => prev + 1);
+    }, 1000);
+    
+    return () => clearInterval(interval);
+  }, [running, paused]);
+
+  // Handle pause/resume time accumulation
+  // On pause: store current step time in pausedStepTime
+  // On resume: currentStepTime continues from where it left off
+  useEffect(() => {
+    if (paused && pausedStepTime > 0) {
+      // When paused, currentStepTime should include the accumulated paused time
+      setCurrentStepTime(pausedStepTime);
+    }
+  }, [paused, pausedStepTime]);
+
   const startWorkout = useCallback(async () => {
     if (steps.length === 0) return;
     
@@ -554,12 +546,10 @@ export default function WorkoutExecutePage() {
     setWorkoutStartTime(now);
     setCurrentTime(now);
     
-    // Reset pause tracking
-    setPauseStartTime(null);
-    setPauseStartRemainingSec(null);
-    setPauseStartStepCoveredKm(0);
-    setPauseStartStepStartTime(null);
-    setPauseStartTimerStart(null);
+    // Initialize refactored time tracking
+    setCurrentStepTime(0);
+    setTotalStepTime(0);
+    setPausedStepTime(0);
     
     // Initialize step pace tracking
     setStepStartTime(now);
@@ -609,21 +599,16 @@ export default function WorkoutExecutePage() {
 
   const pauseWorkout = useCallback(() => {
     setPaused(true);
-    setPauseStartTime(Date.now());
-    setPauseStartRemainingSec(remainingSec);
-    setPauseStartStepCoveredKm(stepCoveredKm);
-    setPauseStartStepStartTime(stepStartTime);
-    setPauseStartTimerStart(Date.now());
     
-    // Clear the timer and preserve the remaining time
+    // Store the current step time when pausing
+    setPausedStepTime(currentStepTime);
+    
+    // Clear the timer
     if (timerRef.current) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    // Clear the start time reference
-    if (startTimeRef.current) {
-      startTimeRef.current = null;
-    }
+
     
     // Announce pause
     speak("Workout paused");
@@ -634,37 +619,17 @@ export default function WorkoutExecutePage() {
       icon: '/icon-192.png',
       tag: 'workout-pause'
     });
-  }, [name, remainingSec, stepCoveredKm, stepStartTime]);
+  }, [name, currentStepTime]);
 
   const resumeWorkout = useCallback(() => {
     setPaused(false);
     
-    // Adjust workout start time to account for pause duration
-    if (pauseStartTime && workoutStartTime) {
-      const pauseDuration = Date.now() - pauseStartTime;
-      const newWorkoutStartTime = workoutStartTime + pauseDuration;
-      setWorkoutStartTime(newWorkoutStartTime);
-    }
-    
-    // Adjust step start time to account for pause duration
-    if (pauseStartTime && stepStartTime) {
-      const pauseDuration = Date.now() - pauseStartTime;
-      const newStepStartTime = stepStartTime + pauseDuration;
-      setStepStartTime(newStepStartTime);
-    }
-    
-    // Set the remaining time to what it was when paused
+    // Resume with accumulated paused time
+    // currentStepTime will continue from where it left off
     // The timer effect will handle restarting the timer
-    if (pauseStartRemainingSec !== null) {
-      setRemainingSec(pauseStartRemainingSec);
-    }
     
     // Clear pause tracking
-    setPauseStartTime(null);
-    setPauseStartRemainingSec(null);
-    setPauseStartStepCoveredKm(0);
-    setPauseStartStepStartTime(null);
-    setPauseStartTimerStart(null);
+    setPausedStepTime(0);
     
     // Announce resume
     speak("Workout resumed");
@@ -675,9 +640,13 @@ export default function WorkoutExecutePage() {
       icon: '/icon-192.png',
       tag: 'workout-resume'
     });
-  }, [name, pauseStartRemainingSec, pauseStartTime, workoutStartTime, stepStartTime, _pauseStartStepStartTime]);
+  }, [name]);
 
   const restartCurrentStep = useCallback(() => {
+    // Update total step time with current step time before resetting
+    // This ensures time tracking consistency when restarting a step
+    setTotalStepTime(prev => prev + currentStepTime);
+    
     // Reset current step progress
     setStepCoveredKm(0);
     
@@ -691,10 +660,6 @@ export default function WorkoutExecutePage() {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    // Clear the start time reference
-    if (startTimeRef.current) {
-      startTimeRef.current = null;
-    }
     
     // Reset remaining time for current step
     // The timer effect will handle starting the timer
@@ -705,12 +670,9 @@ export default function WorkoutExecutePage() {
       setRemainingSec(null);
     }
     
-    // Clear any pause state for this step
-    setPauseStartTime(null);
-    setPauseStartRemainingSec(null);
-    setPauseStartStepCoveredKm(0);
-    setPauseStartStepStartTime(null);
-    setPauseStartTimerStart(null);
+    // Reset current step time and clear pause state
+    setCurrentStepTime(0);
+    setPausedStepTime(0);
     
     // Announce step restart
     speak("Step restarted");
@@ -721,7 +683,7 @@ export default function WorkoutExecutePage() {
       icon: '/icon-192.png',
       tag: 'step-restart'
     });
-  }, [steps, stepIndex, gpsMode, coveredKm, name]);
+  }, [steps, stepIndex, gpsMode, coveredKm, name, currentStepTime]);
 
   const stopWorkout = useCallback(async () => {
     setRunning(false);
@@ -731,7 +693,6 @@ export default function WorkoutExecutePage() {
     setGpsTrack([]); // Clear GPS track
     if (timerRef.current) window.clearInterval(timerRef.current);
     timerRef.current = null;
-    if (startTimeRef.current) startTimeRef.current = null;
 
     // Announce workout stop
     speak("Workout stopped");
@@ -1037,32 +998,46 @@ export default function WorkoutExecutePage() {
                              )}
                            </>
                          )}
-                         <button
-                           onClick={() => {
-                             console.log('Map view: Previous step clicked');
-                             setStepIndex((i) => clamp(i - 1, 0, totalSteps - 1));
-                           }}
-                           className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm"
-                           disabled={totalSteps === 0}
-                           title="Previous Step"
-                         >
-                           <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                           </svg>
-                         </button>
-                         <button
-                           onClick={() => {
-                             console.log('Map view: Next step clicked');
-                             setStepIndex((i) => clamp(i + 1, 0, totalSteps - 1));
-                           }}
-                           className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm"
-                           disabled={totalSteps === 0}
-                           title="Next Step"
-                         >
-                           <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                           </svg>
-                         </button>
+                                              <button
+                       onClick={() => {
+                         console.log('Map view: Previous step clicked');
+                         // Update total step time with current step time before navigating
+                         // This ensures time tracking consistency when manually changing steps
+                         if (running) {
+                           setTotalStepTime(prev => prev + currentStepTime);
+                           setCurrentStepTime(0);
+                           setPausedStepTime(0);
+                         }
+                         setStepIndex((i) => clamp(i - 1, 0, totalSteps - 1));
+                       }}
+                       className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm"
+                       disabled={totalSteps === 0}
+                       title="Previous Step"
+                     >
+                       <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                       </svg>
+                     </button>
+                     <button
+                       onClick={() => {
+                         console.log('Map view: Next step clicked');
+                         // Update total step time with current step time before navigating
+                         // This ensures time tracking consistency when manually changing steps
+                         if (running) {
+                           setTotalStepTime(prev => prev + currentStepTime);
+                           setCurrentStepTime(0);
+                           setPausedStepTime(0);
+                         }
+                         setStepIndex((i) => clamp(i + 1, 0, totalSteps - 1));
+                       }}
+                       className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm"
+                       disabled={totalSteps === 0}
+                       title="Next Step"
+                     >
+                       <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                       </svg>
+                     </button>
                        </div>
                        
                        {/* Bottom Control Buttons */}
@@ -1214,7 +1189,16 @@ export default function WorkoutExecutePage() {
                        </>
                      )}
                      <button
-                       onClick={() => setStepIndex((i) => clamp(i - 1, 0, totalSteps - 1))}
+                       onClick={() => {
+                         // Update total step time with current step time before navigating
+                         // This ensures time tracking consistency when manually changing steps
+                         if (running) {
+                           setTotalStepTime(prev => prev + currentStepTime);
+                           setCurrentStepTime(0);
+                           setPausedStepTime(0);
+                         }
+                         setStepIndex((i) => clamp(i - 1, 0, totalSteps - 1));
+                       }}
                        className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm"
                        disabled={totalSteps === 0}
                        title="Previous Step"
@@ -1224,7 +1208,16 @@ export default function WorkoutExecutePage() {
                        </svg>
                      </button>
                      <button
-                       onClick={() => setStepIndex((i) => clamp(i + 1, 0, totalSteps - 1))}
+                       onClick={() => {
+                         // Update total step time with current step time before navigating
+                         // This ensures time tracking consistency when manually changing steps
+                         if (running) {
+                           setTotalStepTime(prev => prev + currentStepTime);
+                           setCurrentStepTime(0);
+                           setPausedStepTime(0);
+                         }
+                         setStepIndex((i) => clamp(i + 1, 0, totalSteps - 1));
+                       }}
                        className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm"
                        disabled={totalSteps === 0}
                        title="Next Step"
