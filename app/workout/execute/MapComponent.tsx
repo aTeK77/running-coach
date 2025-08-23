@@ -1,5 +1,5 @@
 'use client'
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, Polyline, useMap, Popup } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
@@ -57,16 +57,86 @@ function MapUpdater({ gpsTrack, position }: { gpsTrack: Array<{lat: number, lng:
   const map = useMap();
 
   useEffect(() => {
-    if (gpsTrack.length > 0) {
-      const bounds = L.latLngBounds(gpsTrack.map(point => [point.lat, point.lng]));
-      if (position) {
+    if (position) {
+      // Always center on user's current position when it's available
+      map.setView([position.coords.latitude, position.coords.longitude], 16, {
+        animate: true,
+        duration: 1
+      });
+      
+      // If we have a GPS track, also fit bounds to include both track and current position
+      if (gpsTrack.length > 0) {
+        const bounds = L.latLngBounds(gpsTrack.map(point => [point.lat, point.lng]));
         bounds.extend([position.coords.latitude, position.coords.longitude]);
+        map.fitBounds(bounds, { padding: [20, 20], animate: true, duration: 1 });
       }
-      map.fitBounds(bounds, { padding: [20, 20] });
-    } else if (position) {
-      map.setView([position.coords.latitude, position.coords.longitude], 16);
+    } else if (gpsTrack.length > 0) {
+      // Fallback to GPS track bounds if no current position
+      const bounds = L.latLngBounds(gpsTrack.map(point => [point.lat, point.lng]));
+      map.fitBounds(bounds, { padding: [20, 20], animate: true, duration: 1 });
     }
   }, [gpsTrack, position, map]);
+
+  return null;
+}
+
+// Center on user component
+function CenterOnUser({ position }: { position: GeolocationPosition | null }) {
+  const map = useMap();
+
+  useEffect(() => {
+    if (!position) return;
+
+    // Create a custom control
+    const centerControl = L.Control.extend({
+      options: {
+        position: 'bottomright'
+      },
+
+      onAdd: function() {
+        const container = L.DomUtil.create('div', 'leaflet-bar leaflet-control');
+        
+        const button = L.DomUtil.create('a', 'leaflet-control-zoom-in', container);
+        button.innerHTML = `
+          <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
+            <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/>
+          </svg>
+        `;
+        button.title = 'Center on my location';
+        button.style.cssText = `
+          width: 30px;
+          height: 30px;
+          line-height: 30px;
+          text-align: center;
+          background: white;
+          color: #333;
+          border-radius: 4px;
+          text-decoration: none;
+          display: block;
+        `;
+
+        button.onclick = function(e) {
+          e.preventDefault();
+          map.setView([position.coords.latitude, position.coords.longitude], 16, {
+            animate: true,
+            duration: 1
+          });
+        };
+
+        return container;
+      }
+    });
+
+    const control = new centerControl();
+    control.addTo(map);
+
+    // Cleanup function
+    return () => {
+      if (map && control) {
+        control.remove();
+      }
+    };
+  }, [map, position]);
 
   return null;
 }
@@ -124,14 +194,21 @@ export default function MapComponent({
   onPreviousStep,
   onNextStep
 }: MapComponentProps) {
-  const defaultCenter = [40.7128, -74.0060];
+  const defaultCenter = [40.7128, -74.0060]; // New York City as fallback
 
   const getMapCenter = () => {
-    if (position) return [position.coords.latitude, position.coords.longitude];
+    // Always prioritize user's current position if available
+    if (position) {
+      return [position.coords.latitude, position.coords.longitude];
+    }
+    
+    // Fallback to last GPS track point if available
     if (gpsTrack.length > 0) {
       const lastPoint = gpsTrack[gpsTrack.length - 1];
       return [lastPoint.lat, lastPoint.lng];
     }
+    
+    // Final fallback to default center
     return defaultCenter;
   };
 
@@ -246,6 +323,7 @@ export default function MapComponent({
           )}
 
           <MapUpdater gpsTrack={gpsTrack} position={position} />
+          <CenterOnUser position={position} />
         </MapContainer>
 
         {/* GPS Status - Keep inside map */}
