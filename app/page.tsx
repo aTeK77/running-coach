@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
+import Header from "../components/Header";
 
 interface SavedWorkoutEntry {
   _id: string;
@@ -10,6 +11,15 @@ interface SavedWorkoutEntry {
   units: 'km' | 'mi';
   createdAt: string;
 }
+
+// Import shared workout parser
+import { calculateWorkoutMetrics, formatTime, formatDistance } from '../lib/workout-parser';
+
+
+
+
+
+
 
 export default function WorkoutsListPage() {
   const { data: session } = useSession();
@@ -90,69 +100,7 @@ export default function WorkoutsListPage() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50">
-      {/* Header */}
-      <div className="sticky top-0 z-10 bg-white/80 backdrop-blur-md shadow-sm">
-        <div className="max-w-4xl mx-auto px-4 py-4">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <Link 
-                href="/" 
-                className="flex items-center justify-center w-10 h-10 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors"
-              >
-                <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                </svg>
-              </Link>
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-full bg-gradient-to-r from-blue-500 to-purple-600 flex items-center justify-center">
-                  <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                  </svg>
-                </div>
-                <h1 className="text-xl font-bold text-gray-900">Your Workouts</h1>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Link href="/dashboard" className="flex items-center justify-center w-10 h-10 rounded-full bg-green-100 hover:bg-green-200 transition-colors">
-                <svg className="w-5 h-5 text-green-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-                </svg>
-              </Link>
-              {session ? (
-                <Link href="/settings" className="flex items-center gap-2 px-3 py-2 bg-blue-50 rounded-2xl hover:bg-blue-100 transition-colors">
-                  {session.user?.profilePicture ? (
-                    <img 
-                      src={session.user.profilePicture} 
-                      alt="Profile" 
-                      className="w-6 h-6 rounded-full object-cover"
-                    />
-                  ) : (
-                    <div className="w-6 h-6 rounded-full bg-gradient-to-r from-blue-500 to-purple-600 flex items-center justify-center">
-                      <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                      </svg>
-                    </div>
-                  )}
-                  <span className="text-sm font-medium text-blue-700">
-                    {session.user?.firstName || session.user?.name || 'User'}
-                  </span>
-                </Link>
-              ) : (
-                <Link href="/settings" className="flex items-center gap-2 px-3 py-2 bg-gray-50 rounded-2xl hover:bg-gray-100 transition-colors">
-                  <div className="w-6 h-6 rounded-full bg-gray-400 flex items-center justify-center">
-                    <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                    </svg>
-                  </div>
-                  <span className="text-sm font-medium text-gray-700">
-                    Settings
-                  </span>
-                </Link>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
+      <Header title="Your Workouts" />
 
       <div className="max-w-4xl mx-auto px-4 pb-8 space-y-6">
         {workouts.length === 0 ? (
@@ -171,19 +119,52 @@ export default function WorkoutsListPage() {
           <section className="bg-white rounded-3xl p-6 shadow-lg shadow-blue-100/50">
             <div className="flex items-center justify-between mb-5">
               <h2 className="text-xl font-semibold text-gray-900">Saved Workouts</h2>
-              <Link href="/workout" className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-emerald-600 text-white text-sm hover:bg-emerald-700 transition-all shadow-lg hover:shadow-xl">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v8m4-4H8" />
+              <div className="flex items-center gap-3">
+
+                <Link href="/workout" className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-emerald-600 text-white text-sm hover:bg-emerald-700 transition-all shadow-lg hover:shadow-xl">
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v8m4-4H8" />
                 </svg>
-                New Workout
-              </Link>
+                  New Workout
+                </Link>
+              </div>
             </div>
             <div className="space-y-3">
               {workouts.map((w) => (
                 <div key={w._id} className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-4 bg-gray-50 rounded-2xl hover:bg-gray-100 transition-colors">
                   <div className="flex-1 min-w-0">
                     <div className="font-medium text-gray-900 truncate">{w.name}</div>
-                    <div className="text-sm text-gray-600 mt-1">{new Date(w.createdAt).toLocaleString()}</div>
+                    <div className="flex items-center gap-4 text-sm text-gray-600 mt-2">
+                      {(() => {
+                        const metrics = calculateWorkoutMetrics(w.dsl);
+                        return (
+                          <>
+                            <div className="flex items-center gap-1">
+                              <svg className="w-4 h-4 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                              </svg>
+                              <span>{metrics.steps} steps</span>
+                            </div>
+                            {metrics.time > 0 && (
+                              <div className="flex items-center gap-1">
+                                <svg className="w-4 h-4 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                </svg>
+                                <span>~{formatTime(metrics.time)}</span>
+                              </div>
+                            )}
+                            {metrics.distance > 0 && (
+                              <div className="flex items-center gap-1">
+                                <svg className="w-4 h-4 text-purple-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
+                                </svg>
+                                <span>~{formatDistance(metrics.distance)}</span>
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                     <Link 
@@ -355,5 +336,6 @@ export default function WorkoutsListPage() {
     </div>
   );
 }
+
 
 

@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
+import Header from "../../../components/Header";
 import {
   initializeBackgroundWorkout,
   startBackgroundWorkout,
@@ -14,46 +15,25 @@ import {
   type BackgroundWorkoutData
 } from "../../../lib/background-workout";
 
-// ===================== Types =====================
-type PaceLabel = "easy" | "marathon" | "half" | "10k" | "5k" | "threshold" | "jogging" | (string & {});
-
-type Units = "km" | "mi";
-
-type UserPaces = Record<PaceLabel, number>; // seconds per km internally
-
-type IntervalMode = "distance" | "time" | "rest";
-
-interface BaseInterval {
-  label?: string;
-  targetPace?: PaceLabel;
-}
-
-interface DistanceInterval extends BaseInterval {
-  mode: "distance";
-  distanceKm: number; // internal storage in km
-}
-
-interface TimeInterval extends BaseInterval {
-  mode: "time";
-  seconds: number;
-}
-
-interface RestInterval extends BaseInterval {
-  mode: "rest";
-  seconds: number; // rest is time-based for execution simplicity
-}
-
-type Interval = DistanceInterval | TimeInterval | RestInterval;
-
-interface Repeat {
-  times: number;
-  blocks: Array<Interval | Repeat>;
-}
-
-interface Workout {
-  name: string;
-  blocks: Array<Interval | Repeat>;
-}
+// Import shared workout parser
+import { 
+  type PaceLabel, 
+  type Units, 
+  type UserPaces, 
+  type IntervalMode,
+  type BaseInterval,
+  type DistanceInterval,
+  type TimeInterval,
+  type RestInterval,
+  type Interval,
+  type Repeat,
+  type Workout,
+  kmToMi,
+  miToKm,
+  timeForDistance,
+  distanceForTime,
+  resolveInterval
+} from '../../../lib/workout-parser';
 
 // ===================== Utilities =====================
 const clamp = (n: number, a: number, b: number) => Math.max(a, Math.min(b, n));
@@ -66,238 +46,11 @@ const fmtMinSec = (s: number) => {
   return `${m}:${pad2(ss)}`;
 };
 
-const kmToMi = (km: number) => km * 0.621371;
-const miToKm = (mi: number) => mi / 0.621371;
+// Import DSL parser functions
+import { parseDSL, flattenWorkout, type ResolvedStep } from '../../../lib/workout-parser';
 
-function timeForDistance(distanceKm: number, paceSecPerKm: number): number {
-  return distanceKm * paceSecPerKm;
-}
-
-function distanceForTime(seconds: number, paceSecPerKm: number): number {
-  return seconds / paceSecPerKm;
-}
-
-// Compute expected other-side values for display/execution
-function resolveInterval(interval: Interval, paces: UserPaces): Interval & { expectedSeconds?: number; expectedDistanceKm?: number } {
-  if (interval.mode === "rest") return interval;
-  const pace = interval.targetPace ? paces[interval.targetPace] : undefined;
-  if (!pace) return interval;
-
-  if (interval.mode === "distance") {
-    const seconds = timeForDistance(interval.distanceKm, pace);
-    return { ...interval, expectedSeconds: seconds };
-  } else {
-    const expectedDistanceKm = distanceForTime(interval.seconds, pace);
-    return { ...interval, expectedDistanceKm };
-  }
-}
-
-// ===================== DSL Parser =====================
-class Tok {
-  constructor(public type: string, public text: string) { }
-}
-
-function tokenize(input: string): Tok[] {
-  const tokens: Tok[] = [];
-  const re = /(@)|x|\(|\)|,|km|min|mi|m|sec|s|5k|10k|easy|rest|threshold|half|marathon|jogging|(\d+\.?\d*)|\w[\w-]*|\s+/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(input))) {
-    const t = m[0];
-    if (/^\s+$/.test(t)) continue;
-    let type = "word";
-    if (/^(5k|10k|easy|rest|threshold|half|marathon|jogging)$/i.test(t)) type = "pace";
-    else if (/^\d/.test(t)) type = "num";
-    else if (t === "@") type = "at";
-    else if (t.toLowerCase() === "x") type = "x";
-    else if (t === "(") type = "lp";
-    else if (t === ")") type = "rp";
-    else if (t === ",") type = "comma";
-    else if (/^(km|mi|min|m|sec|s)$/i.test(t)) type = "unit";
-    else if (/^rest$/i.test(t)) type = "rest";
-    tokens.push(new Tok(type, t));
-  }
-  return tokens;
-}
-
-function parseDSL(dsl: string, units: Units): Array<Interval | Repeat> {
-  const toks = tokenize(dsl);
-  let i = 0;
-  const peek = () => toks[i];
-  const eat = (type?: string) => {
-    const t = toks[i++];
-    if (!t) throw new Error("Unexpected end of input");
-    if (type && t.type !== type) throw new Error(`Expected ${type} but got ${t.text}`);
-    return t;
-  };
-
-  function parseNumber(): number {
-    const t = eat("num");
-    return parseFloat(t.text);
-  }
-
-  function parseUnit(): string | null {
-    const t = peek();
-    if (t && t.type === "unit") {
-      i++;
-      return t.text.toLowerCase();
-    }
-    return null;
-  }
-
-  function parseMode(): string | undefined {
-    const t = peek();
-    if (t && t.type === "at") {
-      eat("at");
-      const p = eat();
-      return p.text.toLowerCase();
-    }
-    return undefined;
-  }
-
-  function parseRest(): RestInterval {
-    // Variants: "90s rest" | "rest 90s" | "rest" (defaults 60s)
-    let seconds = 60;
-    if (peek()?.type === "rest") {
-      eat("rest");
-      if (peek()?.type === "num") {
-        const n = parseNumber();
-        const u = parseUnit();
-        seconds = unitTimeToSec(n, u);
-      }
-    } else {
-      const n = parseNumber();
-      const u = parseUnit();
-      if (!/^(s|sec|min|m)$/i.test(u || "")) throw new Error("Rest unit must be s/sec/min/m");
-      // optional 'rest' word next
-      if (peek()?.type === "rest") eat("rest");
-      seconds = unitTimeToSec(n, u);
-    }
-    return { mode: "rest", seconds, label: `Rest ${fmtMinSec(seconds)}` };
-  }
-
-  function unitTimeToSec(n: number, u: string | null): number {
-    const unit = (u || "s").toLowerCase();
-    if (unit === "min" || unit === "m") return Math.round(n * 60);
-    return Math.round(n);
-  }
-
-  function parseSegment(): Interval {
-    // Try rest first
-    if (peek()?.type === "rest") {
-      try {
-        const r = parseRest();
-        return r;
-      } catch {
-        // fallthrough
-      }
-    }
-
-    // Distance or time
-    if (peek()?.type === "num") {
-      const n = parseNumber();
-      const u = parseUnit();
-      const mode = parseMode();
-      if (!u) throw new Error("Expected a unit after number");
-      const unit = u.toLowerCase();
-      if (unit === "km" || unit === "mi") {
-        const distKm = unit === "km" ? n : miToKm(n);
-        return { mode: "distance", distanceKm: distKm, targetPace: (mode as PaceLabel) || undefined, label: `${n} ${unit}${mode ? ` @ ${mode}` : ""}` };
-      }
-      if (/(min|m|sec|s)/.test(unit)) {
-        const seconds = unitTimeToSec(n, unit);
-        return { mode: "time", seconds, targetPace: (mode as PaceLabel) || undefined, label: `${n} ${unit}${mode ? ` @ ${mode}` : ""}` };
-      }
-      throw new Error("Unknown unit: " + unit);
-    }
-
-    throw new Error("Could not parse segment near: " + (peek()?.text || "<end>"));
-  }
-
-  function peekAheadType(k: number): string | undefined {
-    return toks[i + k]?.type;
-  }
-
-  function parseItem(): Interval | Repeat {
-    // Repeat form: INT 'x' '(' Expr ')'
-    const t = peek();
-    if (t?.type === "num" && peekAheadType(1) === "x") {
-      const times = parseNumber();
-      eat("x");
-      eat("lp");
-      const inside = parseExpr();
-      eat("rp");
-      return { times, blocks: inside };
-    }
-    return parseSegment();
-  }
-
-  function parseExpr(): Array<Interval | Repeat> {
-    const items: Array<Interval | Repeat> = [];
-    items.push(parseItem());
-    while (peek() && peek()!.type === "comma") {
-      eat("comma");
-      items.push(parseItem());
-    }
-    return items;
-  }
-
-  const result = parseExpr();
-  if (i < toks.length) throw new Error("Unexpected token: " + toks[i].text);
-  // Post-process: normalize units preference for labels
-  return result.map((b) => normalizeLabels(b, units));
-}
-
-function normalizeLabels(b: Interval | Repeat, units: Units): Interval | Repeat {
-  if ("times" in b) return { times: b.times, blocks: b.blocks.map((x) => normalizeLabels(x, units)) };
-  if (b.mode === "distance") {
-    const dist = units === "km" ? b.distanceKm : kmToMi(b.distanceKm);
-    const unit = units;
-    const pace = b.targetPace ? ` @ ${b.targetPace}` : "";
-    return { ...b, label: `${round2(dist)} ${unit}${pace}` };
-  }
-  if (b.mode === "time") {
-    const unit = b.seconds % 60 === 0 ? `${b.seconds / 60} min` : `${b.seconds}s`;
-    const pace = b.targetPace ? ` @ ${b.targetPace}` : "";
-    return { ...b, label: `${unit}${pace}` };
-  }
-  // rest
-  return { ...b, label: b.label || `Rest ${fmtMinSec(b.seconds)}` };
-}
-
+// Utility function still needed for this page
 const round2 = (n: number) => Math.round(n * 100) / 100;
-
-// Flatten workout to simple step list with expectedSeconds for distance (if target pace known)
-interface ResolvedStep {
-  idx: number;
-  text: string;
-  mode: IntervalMode;
-  durationSec?: number; // used when time-based or distance mapped to time
-  targetDistanceKm?: number; // used when distance-based
-  targetPace?: PaceLabel;
-}
-
-function flattenWorkout(workout: Workout, paces: UserPaces): ResolvedStep[] {
-  const out: ResolvedStep[] = [];
-  let idx = 0;
-  function walk(blocks: Array<Interval | Repeat>) {
-    for (const b of blocks) {
-      if ("times" in b) {
-        for (let t = 0; t < b.times; t++) walk(b.blocks);
-      } else {
-        const r = resolveInterval(b, paces);
-        if (r.mode === "rest") {
-          out.push({ idx: idx++, text: r.label || "Rest", mode: "rest", durationSec: r.seconds });
-        } else if (r.mode === "time") {
-          out.push({ idx: idx++, text: r.label || `Time @ ${r.targetPace}`, mode: "time", durationSec: r.seconds, targetDistanceKm: r.expectedDistanceKm, targetPace: r.targetPace });
-        } else {
-          out.push({ idx: idx++, text: r.label || `Distance @ ${r.targetPace}`, mode: "distance", durationSec: r.expectedSeconds, targetDistanceKm: r.distanceKm, targetPace: r.targetPace });
-        }
-      }
-    }
-  }
-  walk(workout.blocks);
-  return out;
-}
 
 // ===================== Geo + Pace tracking =====================
 function useGeolocation(enabled: boolean) {
@@ -1029,29 +782,7 @@ export default function WorkoutExecutePage() {
   if (!name || !dsl) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50">
-        {/* Header */}
-        <div className="sticky top-0 z-10 bg-white/80 backdrop-blur-md shadow-sm">
-          <div className="max-w-4xl mx-auto px-4 py-4">
-            <div className="flex items-center gap-3">
-              <Link
-                href="/workout"
-                className="flex items-center justify-center w-10 h-10 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors"
-              >
-                <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                </svg>
-              </Link>
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-full bg-gradient-to-r from-emerald-500 to-teal-600 flex items-center justify-center">
-                  <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                  </svg>
-                </div>
-                <h1 className="text-xl font-bold text-gray-900">Workout Execution</h1>
-              </div>
-            </div>
-          </div>
-        </div>
+        <Header title="Workout Execution" backLink="/workout" />
 
         <div className="max-w-4xl mx-auto px-4 pb-8 space-y-6">
           <div className="bg-white rounded-3xl p-6 shadow-lg shadow-blue-100/50">
@@ -1073,29 +804,7 @@ export default function WorkoutExecutePage() {
   if (parseError) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50">
-        {/* Header */}
-        <div className="sticky top-0 z-10 bg-white/80 backdrop-blur-md shadow-sm">
-          <div className="max-w-4xl mx-auto px-4 py-4">
-            <div className="flex items-center gap-3">
-              <Link
-                href="/workout"
-                className="flex items-center justify-center w-10 h-10 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors"
-              >
-                <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                </svg>
-              </Link>
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-full bg-gradient-to-r from-emerald-500 to-teal-600 flex items-center justify-center">
-                  <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                  </svg>
-                </div>
-                <h1 className="text-xl font-bold text-gray-900">Workout Execution</h1>
-              </div>
-            </div>
-          </div>
-        </div>
+        <Header title="Workout Execution" backLink="/workout" />
 
         <div className="max-w-4xl mx-auto px-4 pb-8 space-y-6">
           <div className="bg-white rounded-3xl p-6 shadow-lg shadow-red-100/50">
@@ -1122,69 +831,7 @@ export default function WorkoutExecutePage() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50">
-      {/* Header */}
-      <div className="sticky top-0 z-10 bg-white/80 backdrop-blur-md shadow-sm">
-        <div className="max-w-4xl mx-auto px-4 py-4">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <Link
-                href="/workout"
-                className="flex items-center justify-center w-10 h-10 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors"
-              >
-                <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                </svg>
-              </Link>
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-full bg-gradient-to-r from-emerald-500 to-teal-600 flex items-center justify-center">
-                  <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                  </svg>
-                </div>
-                <h1 className="text-xl font-bold text-gray-900">Workout Execution</h1>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              {session ? (
-                <Link href="/settings" className="flex items-center gap-3 px-4 py-2 bg-blue-50 rounded-2xl hover:bg-blue-100 transition-colors">
-                  {session.user?.profilePicture ? (
-                    <img
-                      src={session.user.profilePicture}
-                      alt="Profile"
-                      className="w-8 h-8 rounded-full object-cover"
-                    />
-                  ) : (
-                    <div className="w-8 h-8 rounded-full bg-gradient-to-r from-blue-500 to-purple-600 flex items-center justify-center">
-                      <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                      </svg>
-                    </div>
-                  )}
-                  <div className="flex flex-col">
-                    <span className="text-sm font-semibold text-blue-900">
-                      {session.user?.firstName && session.user?.lastName
-                        ? `${session.user.firstName} ${session.user.lastName}`
-                        : session.user?.firstName || session.user?.name || 'User'
-                      }
-                    </span>
-                  </div>
-                </Link>
-              ) : (
-                <Link href="/auth/signin" className="flex items-center gap-2 px-4 py-2 bg-gray-50 rounded-2xl hover:bg-gray-100 transition-colors">
-                  <div className="w-8 h-8 rounded-full bg-gray-400 flex items-center justify-center">
-                    <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                    </svg>
-                  </div>
-                  <span className="text-sm font-medium text-gray-700">
-                    Sign In
-                  </span>
-                </Link>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
+      <Header title="Workout Execution" backLink="/workout" />
 
       <div className="max-w-4xl mx-auto px-4 pb-8 space-y-6">
          {/* Live panel */}
@@ -1727,11 +1374,6 @@ export default function WorkoutExecutePage() {
            <div className="flex items-start justify-between">
              <div className="space-y-3">
                <div className="flex items-center gap-3">
-                 <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center">
-                   <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                   </svg>
-                 </div>
                  <h2 className="text-xl font-semibold text-gray-900">{name}</h2>
                </div>
                <div className="flex flex-wrap items-center gap-4 text-sm">
@@ -1806,26 +1448,6 @@ export default function WorkoutExecutePage() {
                    ))}
                  </div>
                </div>
-             </div>
-             <div className="flex items-center gap-2">
-               <Link
-                 href="/test-timer"
-                 className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-green-600 text-white text-sm hover:bg-green-700 transition-all shadow-lg hover:shadow-xl"
-               >
-                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                 </svg>
-                 Test Timer
-               </Link>
-               <Link
-                 href={`/workout/execute?name=${encodeURIComponent(name)}&dsl=${encodeURIComponent(dsl)}&paces=${encodeURIComponent(JSON.stringify(paces))}`}
-                 className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-blue-600 text-white text-sm hover:bg-blue-700 transition-all shadow-lg hover:shadow-xl"
-               >
-                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                 </svg>
-                 Refresh
-               </Link>
              </div>
            </div>
          </section>
