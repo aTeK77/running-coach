@@ -1,0 +1,338 @@
+'use client'
+import React, { useEffect, useState } from 'react';
+import { MapContainer, TileLayer, Marker, Polyline, useMap, Popup } from 'react-leaflet';
+import 'leaflet/dist/leaflet.css';
+import L from 'leaflet';
+
+// Fix for default markers in Leaflet
+delete (L.Icon.Default.prototype as any)._getIconUrl;
+L.Icon.Default.mergeOptions({
+  iconRetinaUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon-2x.png',
+  iconUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon.png',
+  shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png',
+});
+
+// Custom marker icons
+const currentPositionIcon = new L.Icon({
+  iconUrl: 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTEyIDJDNi40OCAyIDIgNi40OCAyIDEyQzIgMTcuNTIgNi40OCAyMiAxMiAyMkMxNy41MiAyMiAyMiAxNy41MiAyMiAxMkMyMiA2LjQ4IDE3LjUyIDIgMTIgMloiIGZpbGw9IiNlZjQ0NDQiLz4KPHBhdGggZD0iTTEyIDZDNi40OCA2IDIgMTAuNDggMiAxNkMyIDE4LjQ4IDMuNTIgMjAgNiAyMEgxOEMyMC40OCAyMCAyMiAxOC40OCAyMiAxNkMyMiAxMC40OCAxNy41MiA2IDEyIDZaIiBmaWxsPSJ3aGl0ZSIvPgo8L3N2Zz4K',
+  iconSize: [24, 24],
+  iconAnchor: [12, 12],
+  popupAnchor: [0, -12],
+});
+
+const startPositionIcon = new L.Icon({
+  iconUrl: 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTEyIDJDNi40OCAyIDIgNi40OCAyIDEyQzIgMTcuNTIgNi40OCAyMiAxMiAyMkMxNy41MiAyMiAyMiAxNy41MiAyMiAxMkMyMiA2LjQ4IDE3LjUyIDIgMTIgMloiIGZpbGw9IiMxMGJ5ODEiLz4KPHBhdGggZD0iTTEyIDZDNi40OCA2IDIgMTAuNDggMiAxNkMyIDE4LjQ4IDMuNTIgMjAgNiAyMEgxOEMyMC40OCAyMCAyMiAxOC40OCAyMiAxNkMyMiAxMC40OCAxNy41MiA2IDEyIDZaIiBmaWxsPSJ3aGl0ZSIvPgo8L3N2Zz4K',
+  iconSize: [24, 24],
+  iconAnchor: [12, 12],
+  popupAnchor: [0, -12],
+});
+
+interface MapComponentProps {
+  gpsTrack: Array<{lat: number, lng: number, timestamp: number}>;
+  position: GeolocationPosition | null;
+  coveredKm: number;
+  stepCoveredKm: number;
+  currentStepPace: number | null;
+  livePace: number | null;
+  currentTargetPace: number | undefined;
+  remainingSec: number | null;
+  totalElapsedTime: number;
+  stepElapsedTime: number;
+  running: boolean;
+  paused: boolean;
+  gpsMode: boolean;
+  geoSupported: boolean;
+  geoError: string | null;
+  units: string;
+  paces: any;
+  onStartWorkout: () => void;
+  onPauseWorkout: () => void;
+  onResumeWorkout: () => void;
+  onRestartStep: () => void;
+  onStopWorkout: () => void;
+  onPreviousStep: () => void;
+  onNextStep: () => void;
+  onRestartCurrentStep: () => void;
+}
+
+// Map updater component
+function MapUpdater({ gpsTrack, position }: { gpsTrack: Array<{lat: number, lng: number, timestamp: number}>, position: GeolocationPosition | null }) {
+  const map = useMap();
+
+  useEffect(() => {
+    if (gpsTrack.length > 0) {
+      const bounds = L.latLngBounds(gpsTrack.map(point => [point.lat, point.lng]));
+      if (position) {
+        bounds.extend([position.coords.latitude, position.coords.longitude]);
+      }
+      map.fitBounds(bounds, { padding: [20, 20] });
+    } else if (position) {
+      map.setView([position.coords.latitude, position.coords.longitude], 16);
+    }
+  }, [gpsTrack, position, map]);
+
+  return null;
+}
+
+// Utility functions
+const fmtMinSec = (s: number) => {
+  if (!isFinite(s) || s < 0) return "0:00";
+  const m = Math.floor(s / 60);
+  const ss = Math.round(s % 60);
+  return `${m}:${ss.toString().padStart(2, '0')}`;
+};
+
+const displayDistance = (km: number, units: string) => {
+  const rounded = Math.round(km * 100) / 100;
+  return units === "km" ? `${rounded} km` : `${Math.round(rounded * 0.621371 * 100) / 100} mi`;
+};
+
+const formatPace = (kmPerSec: number | null, units: string) => {
+  if (!kmPerSec || kmPerSec <= 0) return "-:--/km";
+  const secPerKm = 1 / kmPerSec;
+  const minPerKm = secPerKm / 60;
+  const min = Math.floor(minPerKm);
+  const sec = Math.round((minPerKm - min) * 60);
+  const paceStr = `${min}:${sec.toString().padStart(2, '0')}`;
+  return units === "km" ? `${paceStr}/km` : `${fmtMinSec(secPerKm / 0.621371)}/mi`;
+};
+
+const formatPaceWithUnits = (secPerKm: number | undefined, units: string) => {
+  if (!secPerKm) return "-:--";
+  const paceStr = fmtMinSec(secPerKm);
+  return units === "km" ? `${paceStr}/km` : `${fmtMinSec(secPerKm / 0.621371)}/mi`;
+};
+
+export default function MapComponent({
+  gpsTrack,
+  position,
+  coveredKm,
+  stepCoveredKm,
+  currentStepPace,
+  livePace,
+  currentTargetPace,
+  remainingSec,
+  totalElapsedTime,
+  stepElapsedTime,
+  running,
+  paused,
+  geoSupported,
+  geoError,
+  units,
+  onStartWorkout,
+  onPauseWorkout,
+  onResumeWorkout,
+  onRestartStep,
+  onStopWorkout,
+  onPreviousStep,
+  onNextStep,
+  onRestartCurrentStep
+}: MapComponentProps) {
+  const defaultCenter = [40.7128, -74.0060];
+
+  const getMapCenter = () => {
+    if (position) return [position.coords.latitude, position.coords.longitude];
+    if (gpsTrack.length > 0) {
+      const lastPoint = gpsTrack[gpsTrack.length - 1];
+      return [lastPoint.lat, lastPoint.lng];
+    }
+    return defaultCenter;
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Stats Overlay - Moved to top outside map */}
+      <div className="bg-emerald-600 text-white rounded-2xl p-3 shadow-lg">
+        <div className="grid grid-cols-4 gap-2 text-center">
+          <div>
+            <div className="text-lg tabular-nums font-bold">
+              {remainingSec !== null ? fmtMinSec(remainingSec) : displayDistance(stepCoveredKm, units)}
+            </div>
+            <div className="text-xs text-emerald-100">
+              {remainingSec !== null ? "Time Left" : "Distance Left"}
+            </div>
+          </div>
+          
+          <div>
+            <div className="text-lg tabular-nums font-bold">{displayDistance(coveredKm, units)}</div>
+            <div className="text-xs text-emerald-100">Total</div>
+          </div>
+          
+          <div>
+            <div className="text-lg tabular-nums font-bold">{displayDistance(stepCoveredKm, units)}</div>
+            <div className="text-xs text-emerald-100">Step</div>
+          </div>
+
+          <div>
+            <div className="text-lg tabular-nums font-bold">
+              {currentStepPace ? formatPace(currentStepPace, units) : '-:--'}
+            </div>
+            <div className="text-xs text-emerald-100">Pace</div>
+          </div>
+
+          <div>
+            <div className="text-lg tabular-nums font-bold">
+              {livePace ? formatPace(livePace, units) : '-:--'}
+            </div>
+            <div className="text-xs text-emerald-100">Live</div>
+          </div>
+
+          <div>
+            <div className="text-lg tabular-nums font-bold">
+              {running ? fmtMinSec(totalElapsedTime) : '0:00'}
+            </div>
+            <div className="text-xs text-emerald-100">Total Time</div>
+          </div>
+
+          <div>
+            <div className="text-lg tabular-nums font-bold">
+              {running && stepElapsedTime > 0 ? fmtMinSec(stepElapsedTime) : '0:00'}
+            </div>
+            <div className="text-xs text-emerald-100">Step Time</div>
+          </div>
+
+          <div>
+            <div className="text-lg tabular-nums font-bold">
+              {currentTargetPace ? formatPaceWithUnits(currentTargetPace, units) : '-:--'}
+            </div>
+            <div className="text-xs text-emerald-100">Target</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Map Container */}
+      <div className="relative h-96 bg-gray-800 rounded-3xl overflow-hidden">
+        <MapContainer
+          center={getMapCenter() as [number, number]}
+          zoom={16}
+          className="h-full w-full"
+          zoomControl={false}
+          attributionControl={false}
+        >
+          <TileLayer
+            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+          />
+
+          {gpsTrack.length > 1 && (
+            <Polyline
+              positions={gpsTrack.map(point => [point.lat, point.lng])}
+              color="#10b981"
+              weight={4}
+              opacity={0.8}
+            />
+          )}
+
+          {gpsTrack.length > 0 && (
+            <Marker position={[gpsTrack[0].lat, gpsTrack[0].lng]} icon={startPositionIcon}>
+              <Popup>
+                <div className="text-center">
+                  <div className="font-bold text-green-600">Start</div>
+                  <div className="text-sm text-gray-600">
+                    {new Date(gpsTrack[0].timestamp).toLocaleTimeString()}
+                  </div>
+                </div>
+              </Popup>
+            </Marker>
+          )}
+
+          {position && (
+            <Marker position={[position.coords.latitude, position.coords.longitude]} icon={currentPositionIcon}>
+              <Popup>
+                <div className="text-center">
+                  <div className="font-bold text-red-600">Current Position</div>
+                  <div className="text-sm text-gray-600">
+                    Accuracy: {Math.round(position.coords.accuracy)}m
+                  </div>
+                </div>
+              </Popup>
+            </Marker>
+          )}
+
+          <MapUpdater gpsTrack={gpsTrack} position={position} />
+        </MapContainer>
+
+        {/* GPS Status - Keep inside map */}
+        {!geoSupported && (
+          <div className="absolute top-4 right-4 bg-amber-500 text-white px-3 py-2 rounded-2xl text-sm font-medium">
+            GPS Not Supported
+          </div>
+        )}
+        
+        {geoError && (
+          <div className="absolute top-16 right-4 bg-red-500 text-white px-3 py-2 rounded-2xl text-sm font-medium max-w-xs">
+            GPS Error: {geoError}
+          </div>
+        )}
+
+        {/* Track Info - Keep inside map */}
+        {gpsTrack.length > 0 && (
+          <div className="absolute top-4 left-4 bg-black/50 backdrop-blur-sm text-white px-3 py-2 rounded-2xl text-sm">
+            Track: {gpsTrack.length} points
+          </div>
+        )}
+      </div>
+
+      {/* Control Panel - Moved to bottom outside map */}
+      <div className="bg-emerald-600 rounded-3xl p-6 shadow-lg">
+        <div className="flex flex-wrap items-center justify-center gap-4 mb-4">
+          {!running ? (
+            <button
+              onClick={onStartWorkout}
+              className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105"
+              title="Start Workout"
+            >
+              <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M8 5v14l11-7z"/>
+              </svg>
+            </button>
+          ) : (
+            <>
+              {paused ? (
+                <button onClick={onResumeWorkout} className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105" title="Resume Workout">
+                  <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M8 5v14l11-7z"/>
+                  </svg>
+                </button>
+              ) : (
+                <button onClick={onPauseWorkout} className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105" title="Pause Workout">
+                  <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>
+                  </svg>
+                </button>
+              )}
+            </>
+          )}
+          
+          <button onClick={onPreviousStep} className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm" title="Previous Step">
+            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+            </svg>
+          </button>
+          
+          <button onClick={onNextStep} className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm" title="Next Step">
+            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+            </svg>
+          </button>
+        </div>
+        
+        {running && (
+          <div className="flex flex-wrap items-center justify-center gap-4 pt-4 border-t border-white/20">
+            <button onClick={onRestartStep} className="flex items-center justify-center w-16 h-16 rounded-2xl bg-amber-500 text-white shadow-lg hover:bg-amber-600 hover:shadow-xl transition-all transform hover:scale-105" title="Restart Step">
+              <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/>
+              </svg>
+            </button>
+            
+            <button onClick={onStopWorkout} className="flex items-center justify-center w-16 h-16 rounded-2xl bg-red-500 text-white shadow-lg hover:bg-red-600 hover:shadow-xl transition-all transform hover:scale-105" title="Stop Workout">
+              <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M6 6h12v12H6z"/>
+              </svg>
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
