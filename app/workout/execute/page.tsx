@@ -206,8 +206,12 @@ export default function WorkoutExecutePage() {
   const [stepIndex, setStepIndex] = useState(0);
   const [remainingSec, setRemainingSec] = useState<number | null>(null);
   const [gpsMode] = useState(true);
-  const [coveredKm, setCoveredKm] = useState(0);
-  const [stepCoveredKm, setStepCoveredKm] = useState(0);
+  
+  // Refactored distance tracking - single source of truth
+  const [currentStepDistance, setCurrentStepDistance] = useState<number>(0); // Current step distance in km
+  const [totalStepDistance, setTotalStepDistance] = useState<number>(0); // Total accumulated step distances
+  const [pausedStepDistance, setPausedStepDistance] = useState<number>(0); // Accumulated distance when paused
+  
   const [workoutStartTime, setWorkoutStartTime] = useState<number | null>(null);
   const [currentTime, setCurrentTime] = useState(Date.now());
   const lastPosRef = useRef<GeolocationPosition | null>(null);
@@ -234,6 +238,20 @@ export default function WorkoutExecutePage() {
   // Display mode state
   const [useNewDisplay, setUseNewDisplay] = useState(false);
 
+  // Calculate total workout distance using refactored system
+  // Total distance = total calculated step distances + current step distance
+  const totalDistance = useMemo(() => {
+    if (!running) return 0;
+    return totalStepDistance + currentStepDistance;
+  }, [running, totalStepDistance, currentStepDistance]);
+
+  // Calculate current step distance using refactored system
+  // Current step distance is the single source of truth for step distance
+  const stepDistance = useMemo(() => {
+    if (!running) return 0;
+    return currentStepDistance;
+  }, [running, currentStepDistance]);
+
   const { supported: geoSupported, position, error: geoError } = useGeolocation(running && gpsMode);
 
   // Initialize background workout functionality
@@ -250,12 +268,12 @@ export default function WorkoutExecutePage() {
           const cachedWorkout = await getWorkoutFromCache();
           if (cachedWorkout && cachedWorkout.running) {
             console.log('Found cached workout, restoring...');
-            // Restore workout state from cache
-            setRunning(true);
-            setStepIndex(cachedWorkout.currentStepIndex);
-            setRemainingSec(cachedWorkout.remainingTime || null);
-            setCoveredKm(cachedWorkout.coveredKm || 0);
-            setStepCoveredKm(cachedWorkout.stepCoveredKm || 0);
+                    // Restore workout state from cache
+        setRunning(true);
+        setStepIndex(cachedWorkout.currentStepIndex);
+        setRemainingSec(cachedWorkout.remainingTime || null);
+        setTotalStepDistance(cachedWorkout.coveredKm || 0);
+        setCurrentStepDistance(cachedWorkout.stepCoveredKm || 0);
             
             // Restore workout start time for total elapsed time calculation
             if (cachedWorkout.startTime) {
@@ -304,8 +322,8 @@ export default function WorkoutExecutePage() {
         running: true,
         workoutName: name,
         totalSteps: steps.length,
-        coveredKm,
-        stepCoveredKm
+        coveredKm: totalDistance,
+        stepCoveredKm: stepDistance
       };
       
       await updateBackgroundWorkout(workoutData);
@@ -313,7 +331,7 @@ export default function WorkoutExecutePage() {
     } catch (error) {
       console.error('Failed to update background workout:', error);
     }
-  }, [backgroundSupported, running, steps, stepIndex, remainingSec, name, coveredKm, stepCoveredKm]);
+  }, [backgroundSupported, running, steps, stepIndex, remainingSec, name, totalDistance, stepDistance]);
 
   // When workout/steps change, reset index
   useEffect(() => {
@@ -325,8 +343,8 @@ export default function WorkoutExecutePage() {
     
     setStepIndex(0);
     setRemainingSec(null);
-    setCoveredKm(0);
-    setStepCoveredKm(0);
+    setTotalStepDistance(0);
+    setCurrentStepDistance(0);
     setStepStartTime(null);
     setStepStartDistance(0);
     setLastSecondDistance(0);
@@ -346,7 +364,7 @@ export default function WorkoutExecutePage() {
   useEffect(() => {
     if (running && !paused && steps.length > 0) {
       setStepStartTime(Date.now());
-      setStepStartDistance(coveredKm);
+      setStepStartDistance(totalDistance);
       
       // Announce the new step only when it actually starts
       const current = steps[stepIndex];
@@ -354,7 +372,7 @@ export default function WorkoutExecutePage() {
         speak(`Next: ${current.text}`);
       }
     }
-  }, [stepIndex, running, paused, steps.length, coveredKm, steps]);
+  }, [stepIndex, running, paused, steps.length, totalDistance, steps]);
 
   // Handle GPS accumulation
   useEffect(() => {
@@ -373,17 +391,16 @@ export default function WorkoutExecutePage() {
     if (lastPosRef.current) {
       const km = haversineKm(lastPosRef.current.coords, position.coords);
       if (km > 0 && km < 0.2) {
-        setCoveredKm((x) => x + km);
-        setStepCoveredKm((x) => x + km);
+        setCurrentStepDistance((x) => x + km);
         
         // Update live pace tracking
         const now = Date.now();
-        setLastSecondDistance(coveredKm);
+        setLastSecondDistance(totalDistance);
         setLastSecondTime(now);
       }
     }
     lastPosRef.current = position;
-  }, [stepCoveredKm, running, paused, gpsMode, stepIndex, steps]);
+  }, [currentStepDistance, running, paused, gpsMode, stepIndex, steps, totalDistance]);
 
   const advanceStep = useCallback(() => {
     setStepIndex((idx) => {
@@ -398,6 +415,10 @@ export default function WorkoutExecutePage() {
       // This ensures time tracking consistency when automatically advancing steps
       setTotalStepTime(prev => prev + currentStepTime);
       
+      // Update total step distance with current step distance before advancing
+      // This ensures distance tracking consistency when automatically advancing steps
+      setTotalStepDistance(prev => prev + currentStepDistance);
+      
       // Announce step completion and next step
       const currentStep = steps[idx];
       const nextStep = steps[next];
@@ -405,9 +426,9 @@ export default function WorkoutExecutePage() {
         speak(`Step complete. Next: ${nextStep.text}`);
       }
       
-      setStepCoveredKm(0);
+      setCurrentStepDistance(0);
       setStepStartTime(Date.now());
-      setStepStartDistance(coveredKm);
+      setStepStartDistance(totalDistance);
       
       // Reset current step time for new step
       setCurrentStepTime(0);
@@ -415,16 +436,15 @@ export default function WorkoutExecutePage() {
       
       return next;
     });
-  }, [steps.length, coveredKm, steps, currentStepTime]);
+  }, [steps.length, totalDistance, steps, currentStepTime, currentStepDistance]);
 
   // Calculate current step pace (distance/time in current step)
   const currentStepPace = useMemo(() => {
     if (!stepStartTime || !running || paused) return null;
     const stepTime = (Date.now() - stepStartTime) / 1000; // seconds
-    const stepDistance = stepCoveredKm;
     if (stepTime <= 0 || stepDistance <= 0) return null;
     return stepDistance / stepTime; // km/s
-  }, [stepStartTime, stepCoveredKm, running, paused]);
+  }, [stepStartTime, stepDistance, running, paused]);
 
   // Calculate live pace (distance/time in last second)
   const livePace = useMemo(() => {
@@ -433,11 +453,11 @@ export default function WorkoutExecutePage() {
     const timeDiff = (now - lastSecondTime) / 1000; // seconds
     if (timeDiff < 0.5 || timeDiff > 2) return null; // Only show if we have recent data
     
-    const distanceDiff = coveredKm - lastSecondDistance;
+    const distanceDiff = totalDistance - lastSecondDistance;
     if (distanceDiff <= 0) return null;
     
     return distanceDiff / timeDiff; // km/s
-  }, [stepCoveredKm, running, paused, gpsMode, coveredKm, lastSecondDistance, lastSecondTime]);
+  }, [running, paused, gpsMode, totalDistance, lastSecondDistance, lastSecondTime]);
 
   // Calculate total workout elapsed time using refactored system
   // Total time = total calculated step times + current step time
@@ -510,11 +530,11 @@ export default function WorkoutExecutePage() {
     const current = steps[stepIndex];
     if (!current) return;
     if (gpsMode && current.mode === "distance" && current.targetDistanceKm != null) {
-      if (stepCoveredKm >= current.targetDistanceKm) {
+      if (stepDistance >= current.targetDistanceKm) {
         advanceStep();
       }
     }
-  }, [stepCoveredKm, running, paused, gpsMode, stepIndex, steps]);
+  }, [stepDistance, running, paused, gpsMode, stepIndex, steps]);
 
   // Update total elapsed time every second when workout is running
   useEffect(() => {
@@ -548,11 +568,21 @@ export default function WorkoutExecutePage() {
     }
   }, [paused, pausedStepTime]);
 
+  // Handle pause/resume distance accumulation
+  // On pause: store current step distance in pausedStepDistance
+  // On resume: currentStepDistance continues from where it left off
+  useEffect(() => {
+    if (paused && pausedStepDistance > 0) {
+      // When paused, currentStepDistance should include the accumulated paused distance
+      setCurrentStepDistance(pausedStepDistance);
+    }
+  }, [paused, pausedStepDistance]);
+
   const startWorkout = useCallback(async () => {
     if (steps.length === 0) return;
     
-    setCoveredKm(0);
-    setStepCoveredKm(0);
+    setTotalStepDistance(0);
+    setCurrentStepDistance(0);
     lastPosRef.current = null;
     setGpsTrack([]); // Reset GPS track
     setStepIndex(0);
@@ -566,6 +596,9 @@ export default function WorkoutExecutePage() {
     setCurrentStepTime(0);
     setTotalStepTime(0);
     setPausedStepTime(0);
+    
+    // Initialize refactored distance tracking
+    setPausedStepDistance(0);
     
     // Initialize step pace tracking
     setStepStartTime(now);
@@ -619,6 +652,9 @@ export default function WorkoutExecutePage() {
     // Store the current step time when pausing
     setPausedStepTime(currentStepTime);
     
+    // Store the current step distance when pausing
+    setPausedStepDistance(currentStepDistance);
+    
     // Clear the timer
     if (timerRef.current) {
       window.clearInterval(timerRef.current);
@@ -635,7 +671,7 @@ export default function WorkoutExecutePage() {
       icon: '/icon-192.png',
       tag: 'workout-pause'
     });
-  }, [name, currentStepTime]);
+  }, [name, currentStepTime, currentStepDistance]);
 
   const resumeWorkout = useCallback(() => {
     setPaused(false);
@@ -644,8 +680,12 @@ export default function WorkoutExecutePage() {
     // currentStepTime will continue from where it left off
     // The timer effect will handle restarting the timer
     
+    // Resume with accumulated paused distance
+    // currentStepDistance will continue from where it left off
+    
     // Clear pause tracking
     setPausedStepTime(0);
+    setPausedStepDistance(0);
     
     // Announce resume
     speak("Workout resumed");
@@ -663,13 +703,17 @@ export default function WorkoutExecutePage() {
     // This ensures time tracking consistency when restarting a step
     setTotalStepTime(prev => prev + currentStepTime);
     
+    // Update total step distance with current step distance before resetting
+    // This ensures distance tracking consistency when restarting a step
+    setTotalStepDistance(prev => prev + currentStepDistance);
+    
     // Reset current step progress
-    setStepCoveredKm(0);
+    setCurrentStepDistance(0);
     
     // Reset step timing
     const now = Date.now();
     setStepStartTime(now);
-    setStepStartDistance(coveredKm);
+    setStepStartDistance(totalDistance);
     
     // Clear any existing timer
     if (timerRef.current) {
@@ -690,6 +734,9 @@ export default function WorkoutExecutePage() {
     setCurrentStepTime(0);
     setPausedStepTime(0);
     
+    // Reset current step distance and clear pause state
+    setPausedStepDistance(0);
+    
     // Announce step restart
     speak("Step restarted");
     
@@ -699,7 +746,7 @@ export default function WorkoutExecutePage() {
       icon: '/icon-192.png',
       tag: 'step-restart'
     });
-  }, [steps, stepIndex, gpsMode, coveredKm, name, currentStepTime]);
+  }, [steps, stepIndex, gpsMode, totalDistance, name, currentStepTime, currentStepDistance]);
 
   const stopWorkout = useCallback(async () => {
     setRunning(false);
@@ -831,8 +878,8 @@ export default function WorkoutExecutePage() {
                                    <MapComponent
                     gpsTrack={gpsTrack}
                     position={position}
-                    coveredKm={coveredKm}
-                    stepCoveredKm={stepCoveredKm}
+                    coveredKm={totalDistance}
+                    stepCoveredKm={stepDistance}
                     currentStepPace={currentStepPace}
                     livePace={livePace}
                     currentTargetPace={currentTargetPace}
@@ -857,6 +904,13 @@ export default function WorkoutExecutePage() {
                         setCurrentStepTime(0);
                         setPausedStepTime(0);
                       }
+                      // Update total step distance with current step distance before navigating
+                      // This ensures distance tracking consistency when manually changing steps
+                      if (running) {
+                        setTotalStepDistance(prev => prev + currentStepDistance);
+                        setCurrentStepDistance(0);
+                        setPausedStepDistance(0);
+                      }
                       setStepIndex((i) => clamp(i - 1, 0, totalSteps - 1));
                     }}
                     onNextStep={() => {
@@ -866,6 +920,13 @@ export default function WorkoutExecutePage() {
                         setTotalStepTime(prev => prev + currentStepTime);
                         setCurrentStepTime(0);
                         setPausedStepTime(0);
+                      }
+                      // Update total step distance with current step distance before navigating
+                      // This ensures distance tracking consistency when manually changing steps
+                      if (running) {
+                        setTotalStepDistance(prev => prev + currentStepDistance);
+                        setCurrentStepDistance(0);
+                        setPausedStepDistance(0);
                       }
                       setStepIndex((i) => clamp(i + 1, 0, totalSteps - 1));
                     }}
@@ -878,7 +939,7 @@ export default function WorkoutExecutePage() {
                        {current.mode === "time" || !gpsMode || !current.targetDistanceKm ? (
                          <>{fmtMinSec(remainingSec ?? 0)}</>
                        ) : (
-                         <>{displayDistance(Math.max(0, (current.targetDistanceKm || 0) - stepCoveredKm))} left</>
+                         <>{displayDistance(Math.max(0, (current.targetDistanceKm || 0) - stepDistance))} left</>
                        )}
                      </div>
                      <div className="flex items-center gap-2 text-lg text-emerald-100">
@@ -916,11 +977,11 @@ export default function WorkoutExecutePage() {
                    <div className="bg-white/10 backdrop-blur-sm rounded-3xl p-6 space-y-4">
                      <div className="text-center">
                        <div className="text-sm text-emerald-200 mb-1">Workout distance</div>
-                       <div className="text-4xl tabular-nums font-bold text-white">{displayDistance(coveredKm)}</div>
+                       <div className="text-4xl tabular-nums font-bold text-white">{displayDistance(totalDistance)}</div>
                      </div>
                      <div className="text-center">
                        <div className="text-sm text-emerald-200 mb-2">This step</div>
-                       <div className="text-2xl tabular-nums font-bold text-white">{displayDistance(stepCoveredKm)}</div>
+                       <div className="text-2xl tabular-nums font-bold text-white">{displayDistance(stepDistance)}</div>
                      </div>
                      {!gpsMode && current?.mode === "distance" && (
                        <div className="text-xs text-amber-200 bg-amber-500/20 p-2 rounded-xl text-center">
