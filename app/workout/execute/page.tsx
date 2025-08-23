@@ -237,6 +237,7 @@ export default function WorkoutExecutePage() {
 
   // Display mode state
   const [useNewDisplay, setUseNewDisplay] = useState(false);
+  const [panelLocked, setPanelLocked] = useState(false);
 
   // Calculate total workout distance using refactored system
   // Total distance = total calculated step distances + current step distance
@@ -449,14 +450,6 @@ export default function WorkoutExecutePage() {
     });
   }, [steps.length, totalDistance, steps, currentStepTime, currentStepDistance]);
 
-  // Calculate current step pace (distance/time in current step)
-  const currentStepPace = useMemo(() => {
-    if (!stepStartTime || !running || paused) return null;
-    const stepTime = (Date.now() - stepStartTime) / 1000; // seconds
-    if (stepTime <= 0 || stepDistance <= 0) return null;
-    return stepDistance / stepTime; // km/s
-  }, [stepStartTime, stepDistance, running, paused]);
-
   // Calculate live pace (distance/time in last second)
   const livePace = useMemo(() => {
     if (!running || paused || !gpsMode) return null;
@@ -483,6 +476,13 @@ export default function WorkoutExecutePage() {
     if (!running) return 0;
     return currentStepTime;
   }, [running, currentStepTime]);
+
+  // Calculate current step pace (distance/time in current step)
+  const currentStepPace = useMemo(() => {
+    if (!running || paused) return null;
+    if (stepElapsedTime <= 0 || stepDistance <= 0) return null;
+    return stepDistance / stepElapsedTime; // km/s
+  }, [stepDistance, stepElapsedTime, running, paused]);
 
   // Timer loop for time-based countdown using refactored time system
   const timerRef = useRef<number | null>(null);
@@ -891,6 +891,7 @@ export default function WorkoutExecutePage() {
                     position={position}
                     coveredKm={totalDistance}
                     stepCoveredKm={stepDistance}
+                    stepRemainingKm={current?.mode === "distance" && current?.targetDistanceKm ? Math.max(0, current.targetDistanceKm - stepDistance) : 0}
                     currentStepPace={currentStepPace}
                     livePace={livePace}
                     currentTargetPace={currentTargetPace}
@@ -1025,8 +1026,8 @@ export default function WorkoutExecutePage() {
                      {!running ? (
                        <button
                          onClick={startWorkout}
-                         className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105"
-                         disabled={steps.length === 0}
+                         className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
+                         disabled={steps.length === 0 || panelLocked}
                          title="Start Workout"
                        >
                          <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
@@ -1035,10 +1036,31 @@ export default function WorkoutExecutePage() {
                        </button>
                      ) : (
                        <>
+                         <button
+                           onClick={() => {
+                             // Update total step time with current step time before navigating
+                             // This ensures time tracking consistency when manually changing steps
+                             if (running) {
+                               setTotalStepTime(prev => prev + currentStepTime);
+                               setCurrentStepTime(0);
+                               setPausedStepTime(0);
+                             }
+                             setStepIndex((i) => clamp(i - 1, 0, totalSteps - 1));
+                           }}
+                           className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                           disabled={totalSteps === 0 || panelLocked}
+                           title="Previous Step"
+                         >
+                           <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                           </svg>
+                         </button>
+                         
                          {paused ? (
                            <button
                              onClick={resumeWorkout}
-                             className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105"
+                             className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
+                             disabled={panelLocked}
                              title="Resume Workout"
                            >
                              <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
@@ -1048,7 +1070,8 @@ export default function WorkoutExecutePage() {
                          ) : (
                            <button
                              onClick={pauseWorkout}
-                             className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105"
+                             className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
+                             disabled={panelLocked}
                              title="Pause Workout"
                            >
                              <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
@@ -1056,46 +1079,28 @@ export default function WorkoutExecutePage() {
                              </svg>
                            </button>
                          )}
+                         
+                         <button
+                           onClick={() => {
+                             // Update total step time with current step time before navigating
+                             // This ensures time tracking consistency when manually changing steps
+                             if (running) {
+                               setTotalStepTime(prev => prev + currentStepTime);
+                               setCurrentStepTime(0);
+                               setPausedStepTime(0);
+                             }
+                             setStepIndex((i) => clamp(i + 1, 0, totalSteps - 1));
+                           }}
+                           className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                           disabled={totalSteps === 0 || panelLocked}
+                           title="Next Step"
+                         >
+                           <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                           </svg>
+                         </button>
                        </>
                      )}
-                     <button
-                       onClick={() => {
-                         // Update total step time with current step time before navigating
-                         // This ensures time tracking consistency when manually changing steps
-                         if (running) {
-                           setTotalStepTime(prev => prev + currentStepTime);
-                           setCurrentStepTime(0);
-                           setPausedStepTime(0);
-                         }
-                         setStepIndex((i) => clamp(i - 1, 0, totalSteps - 1));
-                       }}
-                       className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm"
-                       disabled={totalSteps === 0}
-                       title="Previous Step"
-                     >
-                       <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                       </svg>
-                     </button>
-                     <button
-                       onClick={() => {
-                         // Update total step time with current step time before navigating
-                         // This ensures time tracking consistency when manually changing steps
-                         if (running) {
-                           setTotalStepTime(prev => prev + currentStepTime);
-                           setCurrentStepTime(0);
-                           setPausedStepTime(0);
-                         }
-                         setStepIndex((i) => clamp(i + 1, 0, totalSteps - 1));
-                       }}
-                       className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm"
-                       disabled={totalSteps === 0}
-                       title="Next Step"
-                     >
-                       <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                       </svg>
-                     </button>
                    </div>
                    
                    {/* Bottom Control Buttons */}
@@ -1103,16 +1108,37 @@ export default function WorkoutExecutePage() {
                      <div className="flex flex-wrap items-center justify-center gap-4 pt-4 border-t border-white/10">
                        <button
                          onClick={restartCurrentStep}
-                         className="flex items-center justify-center w-16 h-16 rounded-2xl bg-amber-500 text-white shadow-lg hover:bg-amber-600 hover:shadow-xl transition-all transform hover:scale-105"
+                         className="flex items-center justify-center w-16 h-16 rounded-2xl bg-amber-500 text-white shadow-lg hover:bg-amber-600 hover:shadow-xl transition-all transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
+                         disabled={panelLocked}
                          title="Restart Step"
                        >
                          <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
                            <path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/>
                          </svg>
                        </button>
+                       
+                       <button 
+                         onClick={() => setPanelLocked(!panelLocked)} 
+                         className={`flex items-center justify-center w-16 h-16 rounded-2xl shadow-lg hover:shadow-xl transition-all transform hover:scale-105 ${
+                           panelLocked 
+                             ? 'bg-yellow-500 text-white hover:bg-yellow-600' 
+                             : 'bg-gray-500 text-white hover:bg-gray-600'
+                         }`} 
+                         title={panelLocked ? "Unlock Panel" : "Lock Panel"}
+                       >
+                         <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                           {panelLocked ? (
+                             <path d="M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM9 6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9V6z"/>
+                           ) : (
+                             <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM9 6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9V6z"/>
+                           )}
+                         </svg>
+                       </button>
+                       
                        <button
                          onClick={stopWorkout}
-                         className="flex items-center justify-center w-16 h-16 rounded-2xl bg-red-500 text-white shadow-lg hover:bg-red-600 hover:shadow-xl transition-all transform hover:scale-105"
+                         className="flex items-center justify-center w-16 h-16 rounded-2xl bg-red-500 text-white shadow-lg hover:bg-red-600 hover:shadow-xl transition-all transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
+                         disabled={panelLocked}
                          title="Stop Workout"
                        >
                          <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">

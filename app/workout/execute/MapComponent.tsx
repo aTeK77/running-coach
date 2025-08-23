@@ -1,5 +1,5 @@
 'use client'
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MapContainer, TileLayer, Marker, Polyline, useMap, Popup } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
@@ -32,6 +32,7 @@ interface MapComponentProps {
   position: GeolocationPosition | null;
   coveredKm: number;
   stepCoveredKm: number;
+  stepRemainingKm: number;
   currentStepPace: number | null;
   livePace: number | null;
   currentTargetPace: number | undefined;
@@ -180,6 +181,7 @@ export default function MapComponent({
   position,
   coveredKm,
   stepCoveredKm,
+  stepRemainingKm,
   currentStepPace,
   livePace,
   currentTargetPace,
@@ -200,6 +202,7 @@ export default function MapComponent({
   onNextStep
 }: MapComponentProps) {
   const defaultCenter = [40.7128, -74.0060]; // New York City as fallback
+  const [panelLocked, setPanelLocked] = useState(false);
 
   const getMapCenter = () => {
     // Always prioritize user's current position if available
@@ -224,10 +227,10 @@ export default function MapComponent({
         <div className="grid grid-cols-4 gap-2 text-center">
           <div>
             <div className="text-lg tabular-nums font-bold">
-              {remainingSec !== null ? fmtMinSec(remainingSec) : displayDistance(stepCoveredKm, units)}
+              {remainingSec !== null ? fmtMinSec(remainingSec) : displayDistance(stepRemainingKm, units)}
             </div>
             <div className="text-xs text-emerald-100">
-              {remainingSec !== null ? "Time Left" : "Distance Left"}
+              {remainingSec !== null ? "Time Left" : "Remaining"}
             </div>
           </div>
           
@@ -243,9 +246,9 @@ export default function MapComponent({
 
           <div>
             <div className="text-lg tabular-nums font-bold">
-              {currentStepPace ? formatPace(currentStepPace, units) : '-:--'}
+              {running ? fmtMinSec(totalElapsedTime) : '0:00'}
             </div>
-            <div className="text-xs text-emerald-100">Pace</div>
+            <div className="text-xs text-emerald-100">Total Time</div>
           </div>
 
           <div>
@@ -257,16 +260,9 @@ export default function MapComponent({
 
           <div>
             <div className="text-lg tabular-nums font-bold">
-              {running ? fmtMinSec(totalElapsedTime) : '0:00'}
+              {currentStepPace ? formatPace(currentStepPace, units) : '-:--'}
             </div>
-            <div className="text-xs text-emerald-100">Total Time</div>
-          </div>
-
-          <div>
-            <div className="text-lg tabular-nums font-bold">
-              {running && stepElapsedTime > 0 ? fmtMinSec(stepElapsedTime) : '0:00'}
-            </div>
-            <div className="text-xs text-emerald-100">Step Time</div>
+            <div className="text-xs text-emerald-100">Pace</div>
           </div>
 
           <div>
@@ -274,6 +270,13 @@ export default function MapComponent({
               {currentTargetPace ? formatPaceWithUnits(currentTargetPace, units) : '-:--'}
             </div>
             <div className="text-xs text-emerald-100">Target</div>
+          </div>
+
+          <div>
+            <div className="text-lg tabular-nums font-bold">
+              {running && stepElapsedTime > 0 ? fmtMinSec(stepElapsedTime) : '0:00'}
+            </div>
+            <div className="text-xs text-emerald-100">Step Time</div>
           </div>
         </div>
       </div>
@@ -375,7 +378,8 @@ export default function MapComponent({
           {!running ? (
             <button
               onClick={onStartWorkout}
-              className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105"
+              disabled={panelLocked}
+              className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
               title="Start Workout"
             >
               <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
@@ -384,44 +388,62 @@ export default function MapComponent({
             </button>
           ) : (
             <>
+              <button onClick={onPreviousStep} disabled={panelLocked} className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm disabled:opacity-50 disabled:cursor-not-allowed" title="Previous Step">
+                <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                </svg>
+              </button>
+              
               {paused ? (
-                <button onClick={onResumeWorkout} className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105" title="Resume Workout">
+                <button onClick={onResumeWorkout} disabled={panelLocked} className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed" title="Resume Workout">
                   <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
                     <path d="M8 5v14l11-7z"/>
                   </svg>
                 </button>
               ) : (
-                <button onClick={onPauseWorkout} className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105" title="Pause Workout">
+                <button onClick={onPauseWorkout} disabled={panelLocked} className="flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-emerald-600 shadow-lg hover:bg-emerald-50 hover:shadow-xl transition-all transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed" title="Pause Workout">
                   <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 24 24">
                     <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>
                   </svg>
                 </button>
               )}
+              
+              <button onClick={onNextStep} disabled={panelLocked} className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm disabled:opacity-50 disabled:cursor-not-allowed" title="Next Step">
+                <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                </svg>
+              </button>
             </>
           )}
-          
-          <button onClick={onPreviousStep} className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm" title="Previous Step">
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-            </svg>
-          </button>
-          
-          <button onClick={onNextStep} className="flex items-center justify-center w-12 h-12 rounded-2xl bg-white/20 text-white hover:bg-white/30 transition-all shadow-sm hover:shadow-md backdrop-blur-sm" title="Next Step">
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-            </svg>
-          </button>
         </div>
         
         {running && (
           <div className="flex flex-wrap items-center justify-center gap-4 pt-4 border-t border-white/20">
-            <button onClick={onRestartStep} className="flex items-center justify-center w-16 h-16 rounded-2xl bg-amber-500 text-white shadow-lg hover:bg-amber-600 hover:shadow-xl transition-all transform hover:scale-105" title="Restart Step">
+            <button onClick={onRestartStep} disabled={panelLocked} className="flex items-center justify-center w-16 h-16 rounded-2xl bg-amber-500 text-white shadow-lg hover:bg-amber-600 hover:shadow-xl transition-all transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed" title="Restart Step">
               <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
                 <path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/>
               </svg>
             </button>
             
-            <button onClick={onStopWorkout} className="flex items-center justify-center w-16 h-16 rounded-2xl bg-red-500 text-white shadow-lg hover:bg-red-600 hover:shadow-xl transition-all transform hover:scale-105" title="Stop Workout">
+            <button 
+              onClick={() => setPanelLocked(!panelLocked)} 
+              className={`flex items-center justify-center w-16 h-16 rounded-2xl shadow-lg hover:shadow-xl transition-all transform hover:scale-105 ${
+                panelLocked 
+                  ? 'bg-yellow-500 text-white hover:bg-yellow-600' 
+                  : 'bg-gray-500 text-white hover:bg-gray-600'
+              }`} 
+              title={panelLocked ? "Unlock Panel" : "Lock Panel"}
+            >
+              <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                {panelLocked ? (
+                  <path d="M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM9 6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9V6z"/>
+                ) : (
+                  <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM9 6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9V6z"/>
+                )}
+              </svg>
+            </button>
+            
+            <button onClick={onStopWorkout} disabled={panelLocked} className="flex items-center justify-center w-16 h-16 rounded-2xl bg-red-500 text-white shadow-lg hover:bg-red-600 hover:shadow-xl transition-all transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed" title="Stop Workout">
               <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
                 <path d="M6 6h12v12H6z"/>
               </svg>
